@@ -1,0 +1,15 @@
+# IDE
+.idea/
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+.ruff_cache/
+.venv/
+venv/
+
+# 运行产物
+results/
+dea_results*.csv
+*.log
+.DS_Store
