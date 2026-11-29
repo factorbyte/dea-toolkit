@@ -36,6 +36,7 @@ class ColumnNames:
     desirable_output_columns: tuple[str, ...] = ()
     undesirable_output_columns: tuple[str, ...] = ()
     intermediate_columns: tuple[str, ...] = ()
+    environment_columns: tuple[str, ...] = ()
     period_column: str | None = None
     entity_columns: tuple[str, ...] = ()
     group_column: str | None = None
@@ -49,6 +50,7 @@ DEMO_COLUMN_NAMES = ColumnNames(
     desirable_output_columns=("GDP", "财政收入"),
     undesirable_output_columns=("工业废水排放量",),
     intermediate_columns=("工业增加值",),
+    environment_columns=("产业结构",),
     period_column="年份",
     entity_columns=("城市代码",),
     group_column="区域",
@@ -65,6 +67,7 @@ class DEAData:
         desirable_output_matrix: (g, n) 期望产出矩阵
         undesirable_output_matrix: (b, n) 非期望产出矩阵；没有时为 (0, n)
         intermediate_matrix: (h, n) 中间产品矩阵；没有时为 (0, n)
+        environment_matrix: (e, n) 环境变量矩阵；没有时为 (0, n)
         periods: 每个 DMU 的期别（未配置时为空字符串）
         entities: 每个 DMU 的实体标识（未配置时为空字符串）
         groups: 每个 DMU 的分组（未配置时为空字符串）
@@ -80,8 +83,9 @@ class DEAData:
                  groups: Sequence[str] | None = None,
                  good_carry_over_matrix: ArrayLike | None = None,
                  bad_carry_over_matrix: ArrayLike | None = None,
-                 intermediate_matrix: ArrayLike | None = None) -> None:
-        """构造并校验数据；所有指标须为正数，carry-over 允许 0。
+                 intermediate_matrix: ArrayLike | None = None,
+                 environment_matrix: ArrayLike | None = None) -> None:
+        """构造并校验数据；所有指标须为正数，carry-over/环境变量允许非正。
 
         参数:
             dmu_names: 长度 n 的 DMU 名称序列，None 时自动生成
@@ -94,6 +98,7 @@ class DEAData:
             good_carry_over_matrix: (c, n) 好结转变量，可为 None 或空
             bad_carry_over_matrix: (c, n) 坏结转变量，可为 None 或空
             intermediate_matrix: (h, n) 中间产品，可为 None 或空
+            environment_matrix: (e, n) 环境变量，可为 None 或空
         异常:
             ValueError：形状不一致、非正数、NaN/Inf、名称重复或为空
         """
@@ -139,6 +144,17 @@ class DEAData:
                     f"中间产品与投入的 DMU 数量不一致: "
                     f"{self.intermediate_matrix.shape[1]} vs {n_dmus}"
                 )
+        if environment_matrix is None or np.size(environment_matrix) == 0:
+            self.environment_matrix = np.zeros((0, n_dmus))
+        else:
+            environment = np.asarray(environment_matrix, dtype=float)
+            if environment.ndim != 2 or environment.shape[1] != n_dmus:
+                raise ValueError(
+                    f"环境变量矩阵形状必须为 (指标数, {n_dmus})"
+                )
+            if not np.isfinite(environment).all():
+                raise ValueError("环境变量矩阵包含 NaN 或 Inf")
+            self.environment_matrix = environment
 
     @classmethod
     def from_file(cls, path: str, sheet_selector: int | str | None,
@@ -158,7 +174,8 @@ class DEAData:
         column_titles, data_rows = cls._normalize_table(raw_rows)
         (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
          periods, entities, groups, good_carry_over_matrix,
-         bad_carry_over_matrix, intermediate_matrix) = cls._parse_table(
+         bad_carry_over_matrix, intermediate_matrix,
+         environment_matrix) = cls._parse_table(
             column_titles, data_rows, column_names
         )
         return cls(
@@ -167,6 +184,7 @@ class DEAData:
             good_carry_over_matrix=good_carry_over_matrix,
             bad_carry_over_matrix=bad_carry_over_matrix,
             intermediate_matrix=intermediate_matrix,
+            environment_matrix=environment_matrix,
         )
 
     @classmethod
@@ -177,18 +195,18 @@ class DEAData:
             DEAData（2 投入、2 期望产出、1 非期望产出）
         """
         demo_rows = [
-            ("110000", 2021, 800, 600, 1000, 300, 120, 3000, 500),
-            ("110000", 2022, 850, 620, 1080, 320, 110, 3150, 540),
-            ("110000", 2023, 900, 650, 1170, 345, 100, 3300, 585),
-            ("120000", 2021, 500, 400, 600, 180, 150, 1800, 300),
-            ("120000", 2022, 520, 420, 640, 190, 140, 1900, 320),
-            ("120000", 2023, 550, 440, 690, 205, 130, 2000, 345),
-            ("310000", 2021, 780, 700, 950, 340, 130, 2900, 475),
-            ("310000", 2022, 820, 730, 1020, 360, 115, 3050, 510),
-            ("310000", 2023, 870, 760, 1100, 385, 105, 3200, 550),
-            ("440100", 2021, 650, 520, 720, 230, 170, 2400, 360),
-            ("440100", 2022, 690, 545, 780, 250, 160, 2550, 390),
-            ("440100", 2023, 730, 570, 840, 270, 150, 2700, 420),
+            ("110000", 2021, 800, 600, 1000, 300, 120, 3000, 500, 0.52),
+            ("110000", 2022, 850, 620, 1080, 320, 110, 3150, 540, 0.54),
+            ("110000", 2023, 900, 650, 1170, 345, 100, 3300, 585, 0.56),
+            ("120000", 2021, 500, 400, 600, 180, 150, 1800, 300, 0.45),
+            ("120000", 2022, 520, 420, 640, 190, 140, 1900, 320, 0.46),
+            ("120000", 2023, 550, 440, 690, 205, 130, 2000, 345, 0.47),
+            ("310000", 2021, 780, 700, 950, 340, 130, 2900, 475, 0.68),
+            ("310000", 2022, 820, 730, 1020, 360, 115, 3050, 510, 0.70),
+            ("310000", 2023, 870, 760, 1100, 385, 105, 3200, 550, 0.72),
+            ("440100", 2021, 650, 520, 720, 230, 170, 2400, 360, 0.58),
+            ("440100", 2022, 690, 545, 780, 250, 160, 2550, 390, 0.60),
+            ("440100", 2023, 730, 570, 840, 270, 150, 2700, 420, 0.62),
         ]
         dmu_names = [f"{city_code}-{year}" for city_code, year, *_ in demo_rows]
         periods = [str(row[1]) for row in demo_rows]
@@ -208,11 +226,15 @@ class DEAData:
         intermediate_matrix = np.array(
             [[row[8]] for row in demo_rows], dtype=float
         ).T
+        environment_matrix = np.array(
+            [[row[9]] for row in demo_rows], dtype=float
+        ).T
         return cls(
             dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
             periods=periods, entities=entities, groups=groups,
             good_carry_over_matrix=good_carry_over_matrix,
             intermediate_matrix=intermediate_matrix,
+            environment_matrix=environment_matrix,
         )
 
     @classmethod
@@ -330,7 +352,7 @@ class DEAData:
                      column_names: ColumnNames) -> tuple[
                          list[str], np.ndarray, np.ndarray, np.ndarray,
                          list[str], list[str], list[str], np.ndarray, np.ndarray,
-                         np.ndarray]:
+                         np.ndarray, np.ndarray]:
         """校验列名并解析出 DMU 名称、三组矩阵与面板元数据。
 
         参数:
@@ -340,13 +362,14 @@ class DEAData:
         返回:
             (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
              periods, entities, groups, good_carry_over_matrix, bad_carry_over_matrix,
-             intermediate_matrix)；未配置对应列时矩阵形状为 (0, n)
+             intermediate_matrix, environment_matrix)；未配置对应列时矩阵形状为 (0, n)
         """
         dmu_columns = list(column_names.dmu_columns)
         input_columns = list(column_names.input_columns)
         desirable_output_columns = list(column_names.desirable_output_columns)
         undesirable_output_columns = list(column_names.undesirable_output_columns)
         intermediate_columns = list(column_names.intermediate_columns)
+        environment_columns = list(column_names.environment_columns)
         good_carry_over_columns = list(column_names.good_carry_over_columns)
         bad_carry_over_columns = list(column_names.bad_carry_over_columns)
         if not input_columns or not desirable_output_columns:
@@ -356,7 +379,7 @@ class DEAData:
 
         indicator_columns = (
             input_columns + desirable_output_columns + undesirable_output_columns
-            + intermediate_columns
+            + intermediate_columns + environment_columns
         )
         data_columns = indicator_columns + good_carry_over_columns + bad_carry_over_columns
         duplicate_columns = [name for name, count in Counter(data_columns).items() if count > 1]
@@ -400,7 +423,8 @@ class DEAData:
 
         column_positions = {name: position for position, name in enumerate(column_titles)}
         dmu_names, input_values, desirable_output_values, undesirable_output_values = [], [], [], []
-        intermediate_values, good_carry_over_values, bad_carry_over_values = [], [], []
+        intermediate_values, environment_values = [], []
+        good_carry_over_values, bad_carry_over_values = [], []
         periods, entities, groups = [], [], []
         for row_number, row in enumerate(data_rows, start=1):
             if len(row) < len(column_titles):
@@ -455,6 +479,10 @@ class DEAData:
                 DEAData._parse_number(row[column_positions[name]], name, row_number)
                 for name in intermediate_columns
             ])
+            environment_values.append([
+                DEAData._parse_number(row[column_positions[name]], name, row_number)
+                for name in environment_columns
+            ])
             good_carry_over_values.append([
                 DEAData._parse_number(row[column_positions[name]], name, row_number)
                 for name in good_carry_over_columns
@@ -480,6 +508,8 @@ class DEAData:
              if bad_carry_over_columns else np.zeros((0, n_dmus))),
             (np.asarray(intermediate_values, dtype=float).T
              if intermediate_columns else np.zeros((0, n_dmus))),
+            (np.asarray(environment_values, dtype=float).T
+             if environment_columns else np.zeros((0, n_dmus))),
         )
 
     @staticmethod
@@ -735,6 +765,7 @@ class DataSettings:
     desirable_output_columns: tuple[str, ...]
     undesirable_output_columns: tuple[str, ...]
     intermediate_columns: tuple[str, ...] = ()
+    environment_columns: tuple[str, ...] = ()
     period_column: str | None = None
     entity_columns: tuple[str, ...] = ()
     group_column: str | None = None
@@ -787,6 +818,9 @@ class DataCommandLine:
         argument_parser.add_argument("--intermediate-columns", "--intermediates",
                                      nargs="+", metavar="列名", default=None,
                                      help="中间产品列；缺省用 INTERMEDIATE_COLUMNS")
+        argument_parser.add_argument("--environment-columns", "--environments",
+                                     nargs="+", metavar="列名", default=None,
+                                     help="环境变量列；缺省用 ENVIRONMENT_COLUMNS")
         argument_parser.add_argument("--period-column", metavar="列名", default=None,
                                      help="期别列；缺省用 PERIOD_COLUMN")
         argument_parser.add_argument("--entity-columns", nargs="+", metavar="列名",
@@ -854,6 +888,11 @@ class DataCommandLine:
                 arguments.intermediate_columns
                 if arguments.intermediate_columns is not None
                 else self.settings.intermediate_columns
+            ),
+            environment_columns=tuple(
+                arguments.environment_columns
+                if arguments.environment_columns is not None
+                else self.settings.environment_columns
             ),
             period_column=(
                 arguments.period_column if arguments.period_column is not None
