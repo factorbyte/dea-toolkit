@@ -62,6 +62,31 @@
 - `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH` 可配置
 - 默认带宽使用 Silverman 经验规则；不处理环境变量或异质前沿
 
+### `undesirable_sbm.py`：严格非期望产出 SBM
+
+- Tone 2003 非导向 SBM：非期望产出作为“越少越好”的产出进入分母
+- 与 `super_sbm.py` 把非期望产出并入投入块的简化处理不同
+- 支持 `crs` / `vrs`；输出投入冗余、期望产出不足、非期望产出冗余
+
+### `weak_disposability_ddf.py`：弱可处置性 DDF
+
+- 方向 g=(x, y, b)：同时收缩投入、扩张期望产出、缩减非期望产出
+- 非期望产出使用等式弱可处置约束，不能自由处置减少
+- 支持 `crs` / `vrs`；报告 β 与投影松弛
+
+### `meta_frontier.py`：共同前沿
+
+- 分组前沿与共同前沿的投入导向径向效率
+- 技术落差比 `TGR = 共同前沿效率 / 组前沿效率`
+- 需要分组列（如 `区域`）；支持 `crs` / `vrs`
+
+### `malmquist_index.py`：Malmquist / Malmquist-Luenberger
+
+- 平衡面板的相邻期生产率指数；要求期别列与实体列
+- `malmquist`：输出导向径向距离函数，不纳入非期望产出
+- `ml`：方向 g=(y, -b) 的 DDF，同时扩张期望产出、缩减非期望产出
+- 输出 M/ML、EC、TC；混合期 LP 不可行时留空
+
 ## 项目结构
 
 ```
@@ -74,7 +99,11 @@ dea-toolkit/
 ├── cross_efficiency.py       # 交叉效率（Doyle-Green 二级目标）
 ├── context_dependent_dea.py  # Context-dependent DEA（分层、吸引力/进步）
 ├── bootstrap_dea.py          # Simar-Wilson Bootstrap DEA
-├── sample_data.csv           # 4 城市 × 3 年面板示例
+├── undesirable_sbm.py        # 严格非期望产出 SBM（Tone 2003）
+├── weak_disposability_ddf.py # 弱可处置性 DDF
+├── meta_frontier.py          # 共同前沿与 TGR
+├── malmquist_index.py        # Malmquist / Malmquist-Luenberger
+├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域分组）
 ├── requirements.txt
 └── tests/
     ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
@@ -87,7 +116,11 @@ dea-toolkit/
     ├── test_directional_distance.py
     ├── test_cross_efficiency.py
     ├── test_context_dependent_dea.py
-    └── test_bootstrap_dea.py
+    ├── test_bootstrap_dea.py
+    ├── test_undesirable_sbm.py
+    ├── test_weak_disposability_ddf.py
+    ├── test_meta_frontier.py
+    └── test_malmquist_index.py
 ```
 
 ## 安装
@@ -112,9 +145,13 @@ python directional_distance.py
 python cross_efficiency.py
 python context_dependent_dea.py
 python bootstrap_dea.py
+python undesirable_sbm.py
+python weak_disposability_ddf.py
+python meta_frontier.py
+python malmquist_index.py
 ```
 
-径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`。
+径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`；环境/面板脚本另有 `GROUP_COLUMN`、`PERIOD_COLUMN`、`ENTITY_COLUMNS`、`INDEX_TYPE` 等。
 
 2. 运行内置示例：
 
@@ -126,6 +163,10 @@ python directional_distance.py --demo --direction proportional
 python cross_efficiency.py --demo --objective benevolent
 python context_dependent_dea.py --demo --distance 2
 python bootstrap_dea.py --demo --repetitions 50
+python undesirable_sbm.py --demo
+python weak_disposability_ddf.py --demo
+python meta_frontier.py --demo
+python malmquist_index.py --demo
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -196,7 +237,16 @@ python context_dependent_dea.py --demo --distance 2 --returns-to-scale crs
 python bootstrap_dea.py --demo --repetitions 50 --seed 42 --confidence 0.95
 ```
 
-所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+阶段四环境/面板脚本的快速示例：
+
+```bash
+python undesirable_sbm.py --demo --returns-to-scale vrs
+python weak_disposability_ddf.py --demo --returns-to-scale vrs
+python meta_frontier.py --demo --returns-to-scale crs
+python malmquist_index.py --demo --index ml --returns-to-scale crs
+```
+
+所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板脚本另支持 `--period-column`、`--entity-columns`、`--group-column`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -204,31 +254,34 @@ python bootstrap_dea.py --demo --repetitions 50 --seed 42 --confidence 0.95
 python -m unittest discover -s tests -v
 ```
 
-当前共 82 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 101 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 
 `sample_data.csv` 为 4 个城市 × 3 年的面板示例：
 
 ```csv
-城市代码,年份,资本投入,劳动投入,GDP,财政收入,工业废水排放量
-110000,2021,800,600,1000,300,120
+城市代码,年份,区域,资本投入,劳动投入,GDP,财政收入,工业废水排放量
+110000,2021,北部,800,600,1000,300,120
 ...
 ```
+
+`区域` 列用于共同前沿/分组分析；Malmquist 需要 `年份` 与 `城市代码` 作为期别/实体列。
 
 当前所有脚本都要求指标为正数；非期望产出为 0 时需先处理（例如替换为很小的正数，或改用其他模型）。
 
 ## 说明
 
-- 非期望产出按“投入方向”并入投入块（越少越好），以保证超效率阶段排序一致；严格非期望产出模型计划在环境模型阶段加入。
+- 多数脚本把非期望产出按“投入方向”并入投入块；严格非期望产出模型在 `undesirable_sbm.py` 中把非期望产出作为“越少越好的产出”处理。
 - 标准得分 ≤ 1；超效率阶段对有效单元给出 ≥ 1 的得分，得分等于 1 表示未能进一步区分。
 - VRS 径向超效率可能不可行（有效单元在剔除自身后无可行参考组合），此时超效率列留空并提示。
 - 非导向标准 SBM 与增强 Russell 测度（ERM）公式相同，`super_sbm.py --score-mode standard` 即 ERM；加权 SBM 是本项目对 SBM 的权重扩展。
 - Additive 的目标值是松弛和（0 为有效，单位依赖），不提供 0-1 得分；RAM 是加性模型的极差加权版本，默认且要求 VRS。
-- DDF 报告 β（0 为有效）；比例方向对指标尺度不变，单位方向要求指标单位可比。
+- DDF 报告 β（0 为有效）；比例方向对指标尺度不变，单位方向要求指标单位可比。弱可处置性 DDF 把非期望产出作为等式约束处理。
 - 交叉效率使用 CCR（CRS）乘数型；交叉效率均值对每一列在所有评价者（含自评）上取平均，进取/仁慈二级目标用于在自评效率相同时确定权重。
 - Context-dependent DEA 使用输出导向分层；吸引力 A 相对更差层，进步 P 相对更好层，边界层或不可行时留空。
 - Bootstrap 为同质平滑 bootstrap，不处理环境变量或异质前沿；默认带宽为 Silverman 经验规则，正式分析建议 B ≥ 1000，偏差校正得分可能超过 1。
+- 共同前沿要求分组列；Malmquist/ML 要求平衡面板（每个实体在每个期别都有观测）。ML 的 DDF 允许 β 为负以处理混合期参考技术。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -243,7 +296,10 @@ python -m unittest discover -s tests -v
 | 已完成 | 交叉效率 | `cross_efficiency.py` | 已实现 |
 | 已完成 | Context-dependent DEA | `context_dependent_dea.py` | 已实现 |
 | 已完成 | Simar-Wilson Bootstrap DEA | `bootstrap_dea.py` | 已实现 |
-| 阶段 4 | 严格非期望产出 SBM、Malmquist/ML、共同前沿、弱可处置 DDF | `undesirable_sbm.py` 等 | 计划中 |
+| 已完成 | 严格非期望产出 SBM | `undesirable_sbm.py` | 已实现 |
+| 已完成 | 弱可处置性 DDF | `weak_disposability_ddf.py` | 已实现 |
+| 已完成 | 共同前沿 | `meta_frontier.py` | 已实现 |
+| 已完成 | Malmquist / Malmquist-Luenberger | `malmquist_index.py` | 已实现 |
 | 阶段 5 | 窗口分析、动态 SBM、全局 Malmquist | `window_analysis.py` 等 | 计划中 |
 | 阶段 6 | 两阶段 / 网络 DEA | `network_dea.py` | 计划中 |
 | 阶段 7+ | 三阶段 DEA、权重约束、By-production、Min-max SBM、模糊/随机/区间 DEA、Inverse DEA、DEA-Tobit | 待定 | 计划中 |

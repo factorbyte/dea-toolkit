@@ -67,6 +67,27 @@ class DEADataFileTest(unittest.TestCase):
         np.testing.assert_allclose(data.input_matrix, [[10.0, 20.0]])
         np.testing.assert_allclose(data.desirable_output_matrix, [[20.0, 30.0]])
 
+    def test_read_panel_metadata(self):
+        with tempfile.TemporaryDirectory() as temp_directory:
+            path = os.path.join(temp_directory, "panel.csv")
+            with open(path, "w", encoding="utf-8-sig", newline="") as file_handle:
+                writer = csv.writer(file_handle)
+                writer.writerow(["城市代码", "年份", "区域", "资本投入", "GDP"])
+                writer.writerow(["110000", "2021", "北部", "10", "20"])
+                writer.writerow(["310000", "2022", "南部", "20", "30"])
+            column_names = ColumnNames(
+                dmu_columns=("城市代码", "年份"),
+                input_columns=("资本投入",),
+                desirable_output_columns=("GDP",),
+                period_column="年份",
+                entity_columns=("城市代码",),
+                group_column="区域",
+            )
+            data = DEAData.from_file(path, 0, column_names)
+        self.assertEqual(data.periods, ["2021", "2022"])
+        self.assertEqual(data.entities, ["110000", "310000"])
+        self.assertEqual(data.groups, ["北部", "南部"])
+
     def test_read_excel(self):
         with tempfile.TemporaryDirectory() as temp_directory:
             path = os.path.join(temp_directory, "data.xlsx")

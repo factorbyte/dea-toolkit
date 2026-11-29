@@ -29,12 +29,15 @@ DEMO_SOURCE_DESCRIPTION = "内置示例（4 城市 × 3 年面板）"
 
 @dataclass(frozen=True)
 class ColumnNames:
-    """一次运行使用的列名：DMU 标识列与三组指标列。"""
+    """一次运行使用的列名：DMU 标识列、三组指标列与可选的期别/实体/分组列。"""
 
     dmu_columns: tuple[str, ...] = ()
     input_columns: tuple[str, ...] = ()
     desirable_output_columns: tuple[str, ...] = ()
     undesirable_output_columns: tuple[str, ...] = ()
+    period_column: str | None = None
+    entity_columns: tuple[str, ...] = ()
+    group_column: str | None = None
 
 
 DEMO_COLUMN_NAMES = ColumnNames(
@@ -42,6 +45,9 @@ DEMO_COLUMN_NAMES = ColumnNames(
     input_columns=("资本投入", "劳动投入"),
     desirable_output_columns=("GDP", "财政收入"),
     undesirable_output_columns=("工业废水排放量",),
+    period_column="年份",
+    entity_columns=("城市代码",),
+    group_column="区域",
 )
 
 
@@ -53,11 +59,17 @@ class DEAData:
         input_matrix: (m, n) 投入矩阵
         desirable_output_matrix: (g, n) 期望产出矩阵
         undesirable_output_matrix: (b, n) 非期望产出矩阵；没有时为 (0, n)
+        periods: 每个 DMU 的期别（未配置时为空字符串）
+        entities: 每个 DMU 的实体标识（未配置时为空字符串）
+        groups: 每个 DMU 的分组（未配置时为空字符串）
     """
 
     def __init__(self, dmu_names: Sequence[str] | None, input_matrix: ArrayLike,
                  desirable_output_matrix: ArrayLike,
-                 undesirable_output_matrix: ArrayLike | None = None) -> None:
+                 undesirable_output_matrix: ArrayLike | None = None,
+                 periods: Sequence[str] | None = None,
+                 entities: Sequence[str] | None = None,
+                 groups: Sequence[str] | None = None) -> None:
         """构造并校验数据；所有指标须为正数。
 
         参数:
@@ -65,6 +77,9 @@ class DEAData:
             input_matrix: (m, n) 投入矩阵
             desirable_output_matrix: (g, n) 期望产出矩阵
             undesirable_output_matrix: (b, n) 非期望产出矩阵，可为 None 或空
+            periods: 每个 DMU 的期别；None 时填充空字符串
+            entities: 每个 DMU 的实体标识；None 时填充空字符串
+            groups: 每个 DMU 的分组；None 时填充空字符串
         异常:
             ValueError：形状不一致、非正数、NaN/Inf、名称重复或为空
         """
@@ -90,6 +105,9 @@ class DEAData:
         self.input_matrix = input_matrix
         self.desirable_output_matrix = desirable_output_matrix
         self.undesirable_output_matrix = undesirable_output_matrix
+        self.periods = self._validate_labels(periods, n_dmus, "期别")
+        self.entities = self._validate_labels(entities, n_dmus, "实体")
+        self.groups = self._validate_labels(groups, n_dmus, "分组")
 
     @classmethod
     def from_file(cls, path: str, sheet_selector: int | str | None,
@@ -107,10 +125,14 @@ class DEAData:
         """
         raw_rows = cls._read_rows(path, sheet_selector)
         column_titles, data_rows = cls._normalize_table(raw_rows)
-        dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix = (
-            cls._parse_table(column_titles, data_rows, column_names)
+        (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
+         periods, entities, groups) = cls._parse_table(
+            column_titles, data_rows, column_names
         )
-        return cls(dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)
+        return cls(
+            dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
+            periods=periods, entities=entities, groups=groups,
+        )
 
     @classmethod
     def demo(cls) -> "DEAData":
@@ -134,6 +156,10 @@ class DEAData:
             ("440100", 2023, 730, 570, 840, 270, 150),
         ]
         dmu_names = [f"{city_code}-{year}" for city_code, year, *_ in demo_rows]
+        periods = [str(row[1]) for row in demo_rows]
+        entities = [str(row[0]) for row in demo_rows]
+        group_by_city = {"110000": "北部", "120000": "北部", "310000": "南部", "440100": "南部"}
+        groups = [group_by_city[row[0]] for row in demo_rows]
         input_matrix = np.array([[row[2], row[3]] for row in demo_rows], dtype=float).T
         desirable_output_matrix = np.array(
             [[row[4], row[5]] for row in demo_rows], dtype=float
@@ -141,7 +167,10 @@ class DEAData:
         undesirable_output_matrix = np.array(
             [[row[6]] for row in demo_rows], dtype=float
         ).T
-        return cls(dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)
+        return cls(
+            dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
+            periods=periods, entities=entities, groups=groups,
+        )
 
     @classmethod
     def _read_rows(cls, path: str, sheet_selector: int | str | None) -> list[list[str]]:
@@ -255,16 +284,18 @@ class DEAData:
 
     @staticmethod
     def _parse_table(column_titles: list[str], data_rows: list[list[str]],
-                     column_names: ColumnNames) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:
-        """校验列名并解析出 DMU 名称与三组矩阵。
+                     column_names: ColumnNames) -> tuple[
+                         list[str], np.ndarray, np.ndarray, np.ndarray,
+                         list[str], list[str], list[str]]:
+        """校验列名并解析出 DMU 名称、三组矩阵与面板元数据。
 
         参数:
             column_titles: 表头列名
             data_rows: 数据行（字符串单元格）
-            column_names: DMU 标识列与三组指标列的定义
+            column_names: DMU 标识列、三组指标列与可选的期别/实体/分组列
         返回:
-            (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)；
-            未配置非期望产出时 undesirable_output_matrix 形状为 (0, n)
+            (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
+             periods, entities, groups)；未配置非期望产出时矩阵形状为 (0, n)
         """
         dmu_columns = list(column_names.dmu_columns)
         input_columns = list(column_names.input_columns)
@@ -283,6 +314,24 @@ class DEAData:
         if missing_columns:
             raise ValueError(f"数据中不存在列: {missing_columns}；可用列: {column_titles}")
 
+        metadata_columns = [
+            name for name in (
+                [column_names.period_column] if column_names.period_column else []
+            ) + list(column_names.entity_columns) + (
+                [column_names.group_column] if column_names.group_column else []
+            )
+        ]
+        missing_metadata_columns = [
+            name for name in metadata_columns if name not in column_titles
+        ]
+        if missing_metadata_columns:
+            raise ValueError(
+                f"期别/实体/分组列不存在: {missing_metadata_columns}；可用列: {column_titles}"
+            )
+        overlap_metadata_columns = set(metadata_columns) & set(indicator_columns)
+        if overlap_metadata_columns:
+            raise ValueError(f"期别/实体/分组列不能与指标列重复: {sorted(overlap_metadata_columns)}")
+
         if dmu_columns:
             missing_dmu_columns = [name for name in dmu_columns if name not in column_titles]
             if missing_dmu_columns:
@@ -298,6 +347,7 @@ class DEAData:
 
         column_positions = {name: position for position, name in enumerate(column_titles)}
         dmu_names, input_values, desirable_output_values, undesirable_output_values = [], [], [], []
+        periods, entities, groups = [], [], []
         for row_number, row in enumerate(data_rows, start=1):
             if len(row) < len(column_titles):
                 raise ValueError(
@@ -312,6 +362,29 @@ class DEAData:
                 if any(not part for part in dmu_key_parts):
                     raise ValueError(f"数据第 {row_number} 行的 DMU 标识存在空值")
                 dmu_names.append("-".join(dmu_key_parts))
+
+            period = ""
+            if column_names.period_column:
+                period = DEAData._cell_to_text(
+                    row[column_positions[column_names.period_column]]
+                )
+                if not period:
+                    raise ValueError(f"数据第 {row_number} 行的期别为空")
+            group = ""
+            if column_names.group_column:
+                group = DEAData._cell_to_text(row[column_positions[column_names.group_column]])
+                if not group:
+                    raise ValueError(f"数据第 {row_number} 行的分组为空")
+            entity_parts = [
+                DEAData._cell_to_text(row[column_positions[name]])
+                for name in column_names.entity_columns
+            ]
+            if column_names.entity_columns and any(not part for part in entity_parts):
+                raise ValueError(f"数据第 {row_number} 行的实体标识存在空值")
+            periods.append(period)
+            entities.append("-".join(entity_parts) if entity_parts else "")
+            groups.append(group)
+
             input_values.append([
                 DEAData._parse_number(row[column_positions[name]], name, row_number)
                 for name in input_columns
@@ -332,6 +405,9 @@ class DEAData:
             np.asarray(desirable_output_values, dtype=float).T,
             (np.asarray(undesirable_output_values, dtype=float).T if undesirable_output_columns
              else np.zeros((0, n_dmus))),
+            periods,
+            entities,
+            groups,
         )
 
     @staticmethod
@@ -358,6 +434,25 @@ class DEAData:
                 "面板数据请把城市代码与年份一起作为 DMU 标识列"
             )
         return cleaned_names
+
+    @staticmethod
+    def _validate_labels(labels: Sequence[str] | None, n_dmus: int,
+                         label: str) -> list[str]:
+        """校验期别/实体/分组标签长度；None 时填充空字符串。
+
+        参数:
+            labels: 标签序列或 None
+            n_dmus: DMU 数量
+            label: 错误信息中的标签名称
+        返回:
+            清理后的字符串列表
+        """
+        if labels is None:
+            return [""] * n_dmus
+        cleaned_labels = [str(value).strip() for value in labels]
+        if len(cleaned_labels) != n_dmus:
+            raise ValueError(f"{label}数量 ({len(cleaned_labels)}) 与数据列数 ({n_dmus}) 不一致")
+        return cleaned_labels
 
     @staticmethod
     def _validate_matrix(matrix_values: ArrayLike, matrix_label: str) -> np.ndarray:
@@ -498,14 +593,17 @@ def solve_linear_program(objective_coefficients: ArrayLike, *,
                          inequality_rhs: ArrayLike | None = None,
                          equality_matrix: ArrayLike | None = None,
                          equality_rhs: ArrayLike | None = None,
+                         variable_bounds: Sequence[tuple[float | None, float | None]]
+                         | None = None,
                          error_context: str,
                          require_success: bool = True) -> OptimizeResult:
-    """求解非负变量线性规划（HiGHS，固定关闭 presolve）。
+    """求解线性规划（HiGHS，固定关闭 presolve）。
 
     参数:
         objective_coefficients: 目标函数系数
         inequality_matrix/inequality_rhs: 不等式约束 inequality_matrix x <= inequality_rhs
         equality_matrix/equality_rhs: 等式约束 equality_matrix x = equality_rhs
+        variable_bounds: 每个变量的 (下界, 上界)；None 表示全部非负
         error_context: 错误信息前缀（含模型名与 DMU 序号）
         require_success: 为 True 时求解失败抛 RuntimeError；
             为 False 时返回结果供调用方判断不可行等状态
@@ -513,11 +611,15 @@ def solve_linear_program(objective_coefficients: ArrayLike, *,
         scipy OptimizeResult
     """
     variable_count = int(np.size(objective_coefficients))
+    bounds = (
+        [(0.0, None)] * variable_count if variable_bounds is None
+        else list(variable_bounds)
+    )
     solution = linprog(
         objective_coefficients,
         A_ub=inequality_matrix, b_ub=inequality_rhs,
         A_eq=equality_matrix, b_eq=equality_rhs,
-        bounds=[(0.0, None)] * variable_count,
+        bounds=bounds,
         method="highs", options={"presolve": False},
     )
     if require_success and not solution.success:
@@ -535,6 +637,9 @@ class DataSettings:
     input_columns: tuple[str, ...]
     desirable_output_columns: tuple[str, ...]
     undesirable_output_columns: tuple[str, ...]
+    period_column: str | None = None
+    entity_columns: tuple[str, ...] = ()
+    group_column: str | None = None
     result_file: str | None = None
 
 
@@ -579,6 +684,13 @@ class DataCommandLine:
         argument_parser.add_argument("--undesirable-output-columns", "--bad-outputs",
                                      nargs="+", metavar="列名", default=None,
                                      help="非期望产出列；缺省用 UNDESIRABLE_OUTPUT_COLUMNS（可为空）")
+        argument_parser.add_argument("--period-column", metavar="列名", default=None,
+                                     help="期别列；缺省用 PERIOD_COLUMN")
+        argument_parser.add_argument("--entity-columns", nargs="+", metavar="列名",
+                                     default=None,
+                                     help="实体标识列；缺省用 ENTITY_COLUMNS")
+        argument_parser.add_argument("--group-column", metavar="列名", default=None,
+                                     help="分组列；缺省用 GROUP_COLUMN")
         argument_parser.add_argument("--result-file", "--out", metavar="文件", default=None,
                                      help="将完整结果写入 CSV；缺省用 RESULT_FILE")
         argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
@@ -628,6 +740,18 @@ class DataCommandLine:
                 arguments.undesirable_output_columns
                 if arguments.undesirable_output_columns is not None
                 else self.settings.undesirable_output_columns
+            ),
+            period_column=(
+                arguments.period_column if arguments.period_column is not None
+                else self.settings.period_column
+            ),
+            entity_columns=tuple(
+                arguments.entity_columns if arguments.entity_columns is not None
+                else self.settings.entity_columns
+            ),
+            group_column=(
+                arguments.group_column if arguments.group_column is not None
+                else self.settings.group_column
             ),
         )
         data = DEAData.from_file(data_file, sheet_selector, column_names)
