@@ -44,6 +44,10 @@ UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产�
 # 模型选项
 RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
 SCORE_MODE = "super"         # "super"=超效率（有效单元可 >1），"standard"=得分最大为 1
+# 加权 SBM：None 表示等权（即标准/超效率 SBM）；给出时按组归一化到和为 1。
+# INPUT_WEIGHTS 的顺序为 INPUT_COLUMNS + UNDESIRABLE_OUTPUT_COLUMNS，OUTPUT_WEIGHTS 对应 DESIRABLE_OUTPUT_COLUMNS。
+INPUT_WEIGHTS = None
+OUTPUT_WEIGHTS = None
 RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
 # ==========================================================================
 
@@ -99,6 +103,7 @@ class SBMResult:
     undesirable_output_slacks: np.ndarray    # (n, b) 非期望产出冗余（原单位）
     returns_to_scale: str
     score_mode: str
+    weighted: bool = False
     notes: list[str] = field(default_factory=list)
 
     def to_records(self, column_names: ColumnNames) -> list[dict[str, object]]:
@@ -171,9 +176,11 @@ class SBMResult:
             无
         """
         if self.score_mode == "super":
-            model_title, score_mode_description = "超效率 SBM（Tone 2002）", "前沿取值可超过 1"
+            model_title = "超效率加权 SBM" if self.weighted else "超效率 SBM（Tone 2002）"
+            score_mode_description = "前沿取值可超过 1"
         else:
-            model_title, score_mode_description = "标准 SBM（Tone 2001）", "前沿取值最大为 1"
+            model_title = "标准加权 SBM" if self.weighted else "标准 SBM（Tone 2001）"
+            score_mode_description = "前沿取值最大为 1"
         returns_to_scale_description = (
             "CRS 规模报酬不变" if self.returns_to_scale == "crs" else "VRS 规模报酬可变"
         )
@@ -219,6 +226,8 @@ class SBMResult:
             )
         if column_names.undesirable_output_columns:
             report_lines.append("说明: 非期望产出按投入方向处理（越少越好）")
+        if self.weighted:
+            report_lines.append("说明: 使用自定义权重（各指标组已归一化到和为 1）")
         report_lines.append(
             f"平均标准 SBM 得分: {float(np.mean(self.standard_scores)):.{SCORE_DECIMALS}f}"
         )
@@ -244,10 +253,14 @@ class SBMModel:
         returns_to_scale: "crs"（规模报酬不变）或 "vrs"（规模报酬可变）
         score_mode: "super"（有效前沿取值可超过 1）或 "standard"（最大为 1）
         efficiency_tolerance: 判定 DMU 是否有效的容差
+        input_weights: 投入块权重（顺序为投入 + 非期望产出）；None 表示等权
+        output_weights: 期望产出权重；None 表示等权
     """
 
     def __init__(self, returns_to_scale: str = "crs", score_mode: str = "super",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE,
+                 input_weights: Sequence[float] | None = None,
+                 output_weights: Sequence[float] | None = None) -> None:
         returns_to_scale = returns_to_scale.lower()
         score_mode = score_mode.lower()
         if returns_to_scale not in ("crs", "vrs"):
@@ -259,6 +272,12 @@ class SBMModel:
         self.returns_to_scale = returns_to_scale
         self.score_mode = score_mode
         self.efficiency_tolerance = float(efficiency_tolerance)
+        self.input_weights = (
+            None if input_weights is None else np.asarray(input_weights, dtype=float).ravel()
+        )
+        self.output_weights = (
+            None if output_weights is None else np.asarray(output_weights, dtype=float).ravel()
+        )
 
     def solve(self, data: DEAData) -> SBMResult:
         """执行两阶段求解：标准 SBM → 对有效 DMU 追加超效率 SBM。
@@ -282,13 +301,17 @@ class SBMModel:
             np.vstack([data.input_matrix, data.undesirable_output_matrix])
             if n_undesirable_outputs else data.input_matrix
         )
+        model_input_weights, output_weights, weighted = self._resolve_weights(
+            model_input_block.shape[0], n_desirable_outputs
+        )
 
         standard_scores = np.empty(n_dmus)
         augmented_input_slacks = np.empty((n_dmus, n_inputs + n_undesirable_outputs))
         desirable_output_slacks = np.empty((n_dmus, n_desirable_outputs))
         for dmu_index in range(n_dmus):
             standard_score, input_slacks, output_slacks = self._solve_standard_sbm(
-                model_input_block, data.desirable_output_matrix, dmu_index
+                model_input_block, data.desirable_output_matrix, dmu_index,
+                model_input_weights, output_weights,
             )
             standard_scores[dmu_index] = standard_score
             augmented_input_slacks[dmu_index] = input_slacks
@@ -299,12 +322,15 @@ class SBMModel:
         )
         super_efficiency_scores = np.full(n_dmus, np.nan)
         notes: list[str] = []
+        if weighted:
+            notes.append("使用自定义权重（投入块与期望产出权重各自归一化到和为 1）")
 
         if self.score_mode == "super":
             final_scores = standard_scores.copy()
             for dmu_index in np.flatnonzero(efficiency_mask):
                 raw_super_score = self._solve_super_sbm(
-                    model_input_block, data.desirable_output_matrix, int(dmu_index)
+                    model_input_block, data.desirable_output_matrix, int(dmu_index),
+                    model_input_weights, output_weights,
                 )
                 super_efficiency_scores[dmu_index] = raw_super_score
                 if raw_super_score >= 1.0 - self.efficiency_tolerance:
@@ -333,24 +359,68 @@ class SBMModel:
             undesirable_output_slacks=augmented_input_slacks[:, n_inputs:],
             returns_to_scale=self.returns_to_scale,
             score_mode=self.score_mode,
+            weighted=weighted,
             notes=notes,
         )
 
+    def _resolve_weights(self, n_model_inputs: int,
+                         n_desirable_outputs: int) -> tuple[np.ndarray, np.ndarray, bool]:
+        """解析并归一化投入块权重与期望产出权重。
+
+        参数:
+            n_model_inputs: 投入块指标数（含非期望产出）
+            n_desirable_outputs: 期望产出指标数
+        返回:
+            (归一化投入权重, 归一化产出权重, 是否用户自定义)
+        """
+        input_weights = self._normalize_weights(
+            self.input_weights, n_model_inputs, "投入块权重"
+        )
+        output_weights = self._normalize_weights(
+            self.output_weights, n_desirable_outputs, "期望产出权重"
+        )
+        return input_weights, output_weights, (
+            self.input_weights is not None or self.output_weights is not None
+        )
+
+    @staticmethod
+    def _normalize_weights(weights: np.ndarray | None, count: int,
+                           label: str) -> np.ndarray:
+        """校验一组权重并归一化到和为 1；None 表示等权。
+
+        参数:
+            weights: 用户给出的权重或 None
+            count: 该组指标数量
+            label: 错误信息中的权重名称
+        返回:
+            长度为 count、和为 1 的正权重数组
+        """
+        if weights is None:
+            return np.full(count, 1.0 / count)
+        if weights.size != count:
+            raise ValueError(f"{label}数量 ({weights.size}) 与模型指标数 ({count}) 不一致")
+        if not np.isfinite(weights).all() or (weights <= 0).any():
+            raise ValueError(f"{label}必须全部为正数")
+        return weights / weights.sum()
+
     def _solve_standard_sbm(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray,
-                            dmu_index: int) -> tuple[float, np.ndarray, np.ndarray]:
+                            dmu_index: int, input_weights: np.ndarray,
+                            output_weights: np.ndarray) -> tuple[float, np.ndarray, np.ndarray]:
         """求解第 dmu_index 个 DMU 的标准 SBM（Tone 2001）线性规划。
 
         分式规划经 Charnes-Cooper 变换后（变量 Λ = t·λ, S⁻ = t·s⁻, S⁺ = t·s⁺）：
-            min  t - (1/m)·Σ_i S⁻_i / x_io
+            min  t - Σ_i w⁻_i·S⁻_i / x_io
             s.t. XΛ + S⁻ - t·x_o = 0
                  YΛ - S⁺ - t·y_o = 0
-                 t + (1/s)·Σ_r S⁺_r / y_ro = 1
+                 t + Σ_r w⁺_r·S⁺_r / y_ro = 1
                  ΣΛ - t = 0                         （仅 VRS）
                  Λ, S⁻, S⁺, t ≥ 0
         参数:
             model_inputs: (m, n) 输入块（含非期望产出）
             desirable_outputs: (s, n) 期望产出
             dmu_index: 被评价 DMU 的列下标
+            input_weights: 输入块归一化权重（和为 1）
+            output_weights: 期望产出归一化权重（和为 1）
         返回:
             (standard_score, input_slacks, desirable_output_slacks)，松弛已还原为原单位
         """
@@ -363,7 +433,7 @@ class SBMModel:
         n_variables = scale_column + 1
         objective_coefficients = np.zeros(n_variables)
         objective_coefficients[n_dmus:n_dmus + n_model_inputs] = (
-            -1.0 / (n_model_inputs * dmu_inputs)
+            -input_weights / dmu_inputs
         )
         objective_coefficients[scale_column] = 1.0
 
@@ -387,7 +457,7 @@ class SBMModel:
         normalization_row = n_model_inputs + n_desirable_outputs
         constraint_matrix[normalization_row,
                           n_dmus + n_model_inputs:scale_column] = (
-            1.0 / (n_desirable_outputs * dmu_outputs)
+            output_weights / dmu_outputs
         )
         constraint_matrix[normalization_row, scale_column] = 1.0
         constraint_rhs[normalization_row] = 1.0
@@ -416,21 +486,24 @@ class SBMModel:
         return float(solution.fun), input_slacks, desirable_output_slacks
 
     def _solve_super_sbm(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray,
-                         dmu_index: int) -> float:
+                         dmu_index: int, input_weights: np.ndarray,
+                         output_weights: np.ndarray) -> float:
         """求解第 dmu_index 个 DMU 的超效率 SBM（Tone 2002）线性规划。
 
         将 DMU 移出参考集，并要求投影点不优于自身（x̄ ≥ x_o, ȳ ≤ y_o）。
         经 Charnes-Cooper 变换（变量 X̄ = t·x̄, Ȳ = t·ȳ, Λ = t·λ）：
-            min  (1/m)·Σ_i X̄_i / x_io
+            min  Σ_i w⁻_i·X̄_i / x_io
             s.t. X̄ ≥ X_{≠o}·Λ,   Ȳ ≤ Y_{≠o}·Λ
                  X̄ ≥ t·x_o,      Ȳ ≤ t·y_o            （自身水平约束）
-                 (1/s)·Σ_r Ȳ_r / y_ro = 1
+                 Σ_r w⁺_r·Ȳ_r / y_ro = 1
                  ΣΛ - t = 0                           （仅 VRS）
                  X̄, Ȳ, Λ, t ≥ 0
         参数:
             model_inputs: (m, n) 输入块（含非期望产出）
             desirable_outputs: (s, n) 期望产出
             dmu_index: 被评价 DMU 的列下标
+            input_weights: 输入块归一化权重（和为 1）
+            output_weights: 期望产出归一化权重（和为 1）
         返回:
             超效率得分 δ（由自身水平约束可得 δ ≥ 1）
         """
@@ -451,7 +524,7 @@ class SBMModel:
         n_variables = scale_column + 1
 
         objective_coefficients = np.zeros(n_variables)
-        objective_coefficients[:n_model_inputs] = 1.0 / (n_model_inputs * dmu_inputs)
+        objective_coefficients[:n_model_inputs] = input_weights / dmu_inputs
 
         inequality_matrix = np.zeros((2 * n_model_inputs + 2 * n_desirable_outputs, n_variables))
         inequality_rhs = np.zeros(2 * n_model_inputs + 2 * n_desirable_outputs)
@@ -488,7 +561,7 @@ class SBMModel:
         equality_matrix = np.zeros((2 if is_vrs else 1, n_variables))
         equality_rhs = np.zeros(equality_matrix.shape[0])
         equality_matrix[0, n_model_inputs:n_model_inputs + n_desirable_outputs] = (
-            1.0 / (n_desirable_outputs * dmu_outputs)
+            output_weights / dmu_outputs
         )
         equality_rhs[0] = 1.0
         if is_vrs:
@@ -514,6 +587,8 @@ class PreparedRun:
     returns_to_scale: str
     score_mode: str
     efficiency_tolerance: float
+    input_weights: tuple[float, ...] | None
+    output_weights: tuple[float, ...] | None
     result_file: str | None
     source_description: str
 
@@ -540,6 +615,8 @@ class CommandLineApplication:
                 returns_to_scale=prepared_run.returns_to_scale,
                 score_mode=prepared_run.score_mode,
                 efficiency_tolerance=prepared_run.efficiency_tolerance,
+                input_weights=prepared_run.input_weights,
+                output_weights=prepared_run.output_weights,
             )
             result = model.solve(prepared_run.data)
         except (ValueError, RuntimeError) as exc:
@@ -587,6 +664,12 @@ class CommandLineApplication:
                                      help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
         argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
                                      help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+        argument_parser.add_argument("--input-weights", nargs="+", type=float, metavar="权重",
+                                     default=None,
+                                     help="投入块权重（顺序：投入列 + 非期望产出列）；None 表示等权")
+        argument_parser.add_argument("--output-weights", nargs="+", type=float, metavar="权重",
+                                     default=None,
+                                     help="期望产出权重；None 表示等权")
         return argument_parser
 
     @classmethod
@@ -608,6 +691,12 @@ class CommandLineApplication:
         efficiency_tolerance = (
             arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
         )
+        input_weights = (
+            arguments.input_weights if arguments.input_weights is not None else INPUT_WEIGHTS
+        )
+        output_weights = (
+            arguments.output_weights if arguments.output_weights is not None else OUTPUT_WEIGHTS
+        )
         prepared_data = DATA_COMMAND_LINE.prepare(arguments)
         return PreparedRun(
             data=prepared_data.data,
@@ -615,6 +704,8 @@ class CommandLineApplication:
             returns_to_scale=returns_to_scale,
             score_mode=score_mode,
             efficiency_tolerance=efficiency_tolerance,
+            input_weights=tuple(input_weights) if input_weights is not None else None,
+            output_weights=tuple(output_weights) if output_weights is not None else None,
             result_file=prepared_data.result_file,
             source_description=prepared_data.source_description,
         )

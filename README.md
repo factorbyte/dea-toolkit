@@ -4,16 +4,19 @@
 
 ## 当前功能
 
-### `super_sbm.py`：标准 SBM 与超效率 SBM
+### `super_sbm.py`：标准 SBM、超效率 SBM 与加权 SBM
 
 实现标准 SBM（Tone 2001）与超效率 SBM（Tone 2002）的两阶段计算：
 
 - 规模报酬：`crs`（不变）/ `vrs`（可变）
 - 评分口径：`super`（有效单元得分可超过 1）/ `standard`（得分上限为 1）
+- 加权 SBM：通过 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS` 指定指标权重，按组归一化到和为 1；不指定即等权
 - 数据：CSV / Excel（.xlsx / .xlsm），首行为表头
 - 变量：投入、期望产出、非期望产出（按投入方向处理）
 - 面板数据：DMU 可用多列自动拼接，如“城市代码-年份”
 - 输出：控制台报表，可选导出 CSV（得分、排名、投入冗余、期望产出不足、非期望产出冗余）
+
+非导向标准 SBM 的得分公式与增强 Russell 测度（ERM）相同，因此 `--score-mode standard` 得到的就是 ERM 得分，未另建重复脚本。
 
 ### `radial_models.py`：CCR / BCC 径向模型
 
@@ -25,21 +28,40 @@
 - 非期望产出按投入方向并入投入块
 - 数据读取、报表与 CSV 导出能力与 SBM 脚本一致
 
+### `additive_models.py`：Additive / RAM
+
+- `additive`：加性模型，报告松弛和目标值（0 为有效），排名按目标值升序；不提供 0-1 得分
+- `ram`：范围调整测度，以指标极差的倒数为权重，给出 0-1 的 RAM 得分与加权松弛和
+- RAM 要求 `vrs`；Additive 支持 `crs` / `vrs`
+- 非期望产出按投入方向并入投入块；零极差指标会自动从 RAM 权重中剔除并提示
+
+### `directional_distance.py`：方向距离函数（DDF）
+
+- 方向模式：`proportional`（g_x = x_o, g_y = y_o，尺度不变）/ `unit`（各指标方向为 1）
+- 规模报酬：`crs` / `vrs`
+- 报告 β（0 为有效，越大越无效）与投影松弛，排名按 β 升序；DDF 不提供 0-1 得分
+- 非期望产出按投入方向并入投入块，β 同时缩减非期望产出
+
 ## 项目结构
 
 ```
 dea-toolkit/
-├── dea_core.py          # 公共核心：数据读取/校验、报表/CSV、线性规划、命令行数据参数
-├── super_sbm.py         # 标准 SBM / 超效率 SBM
-├── radial_models.py     # CCR / BCC 径向模型
-├── sample_data.csv      # 4 城市 × 3 年面板示例
+├── dea_core.py              # 公共核心：数据读取/校验、报表/CSV、线性规划、命令行数据参数
+├── super_sbm.py             # 标准 / 超效率 / 加权 SBM（标准模式即 ERM）
+├── radial_models.py         # CCR / BCC 径向模型
+├── additive_models.py       # Additive / RAM
+├── directional_distance.py  # 方向距离函数（DDF）
+├── sample_data.csv          # 4 城市 × 3 年面板示例
 ├── requirements.txt
 └── tests/
-    ├── generate_goldens.py   # 重新生成 super_sbm 输出基线（手动运行）
-    ├── golden/               # golden 基线输出
+    ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
+    ├── golden/                   # golden 基线输出
     ├── test_core.py
     ├── test_super_sbm_compat.py
-    └── test_radial_models.py
+    ├── test_radial_models.py
+    ├── test_weighted_sbm.py
+    ├── test_additive_models.py
+    └── test_directional_distance.py
 ```
 
 ## 安装
@@ -59,15 +81,19 @@ python -m pip install -r requirements.txt
 ```bash
 python super_sbm.py
 python radial_models.py
+python additive_models.py
+python directional_distance.py
 ```
 
-径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）。
+径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`。
 
 2. 运行内置示例：
 
 ```bash
 python super_sbm.py --demo
 python radial_models.py --demo --orientation output --returns-to-scale vrs
+python additive_models.py --demo --model ram
+python directional_distance.py --demo --direction proportional
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -95,7 +121,42 @@ python radial_models.py sample_data.csv \
   --result-file radial_results.csv
 ```
 
-两个脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`；径向模型另有 `--orientation/--orient`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+```bash
+python additive_models.py sample_data.csv \
+  --dmu-columns 城市代码 年份 \
+  --input-columns 资本投入 劳动投入 \
+  --desirable-output-columns GDP 财政收入 \
+  --undesirable-output-columns 工业废水排放量 \
+  --model ram \
+  --returns-to-scale vrs \
+  --result-file ram_results.csv
+```
+
+```bash
+python directional_distance.py sample_data.csv \
+  --dmu-columns 城市代码 年份 \
+  --input-columns 资本投入 劳动投入 \
+  --desirable-output-columns GDP 财政收入 \
+  --undesirable-output-columns 工业废水排放量 \
+  --direction proportional \
+  --returns-to-scale crs \
+  --result-file ddf_results.csv
+```
+
+加权 SBM 示例（投入块权重顺序为投入列 + 非期望产出列）：
+
+```bash
+python super_sbm.py sample_data.csv \
+  --dmu-columns 城市代码 年份 \
+  --input-columns 资本投入 劳动投入 \
+  --desirable-output-columns GDP 财政收入 \
+  --undesirable-output-columns 工业废水排放量 \
+  --input-weights 2 1 1 \
+  --output-weights 1 1 \
+  --result-file weighted_sbm_results.csv
+```
+
+四个脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -115,22 +176,27 @@ python -m unittest discover -s tests -v
 ...
 ```
 
-SBM 与径向模型都要求所有指标为正数；非期望产出为 0 时需先处理（例如替换为很小的正数，或改用其他模型）。
+当前所有脚本都要求指标为正数；非期望产出为 0 时需先处理（例如替换为很小的正数，或改用其他模型）。
 
 ## 说明
 
 - 非期望产出按“投入方向”并入投入块（越少越好），以保证超效率阶段排序一致；严格非期望产出模型计划在环境模型阶段加入。
 - 标准得分 ≤ 1；超效率阶段对有效单元给出 ≥ 1 的得分，得分等于 1 表示未能进一步区分。
 - VRS 径向超效率可能不可行（有效单元在剔除自身后无可行参考组合），此时超效率列留空并提示。
+- 非导向标准 SBM 与增强 Russell 测度（ERM）公式相同，`super_sbm.py --score-mode standard` 即 ERM；加权 SBM 是本项目对 SBM 的权重扩展。
+- Additive 的目标值是松弛和（0 为有效，单位依赖），不提供 0-1 得分；RAM 是加性模型的极差加权版本，默认且要求 VRS。
+- DDF 报告 β（0 为有效）；比例方向对指标尺度不变，单位方向要求指标单位可比。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
 
 | 阶段 | 方法 | 脚本 | 状态 |
 | --- | --- | --- | --- |
-| 已完成 | 标准 SBM、超效率 SBM | `super_sbm.py` | 已实现 |
+| 已完成 | 标准 SBM、超效率 SBM、加权 SBM | `super_sbm.py` | 已实现 |
+| 已完成 | ERM（与标准 SBM 等价） | `super_sbm.py --score-mode standard` | 已实现 |
 | 已完成 | CCR、BCC 径向模型 | `radial_models.py` | 已实现 |
-| 阶段 2 | Additive、ERM、RAM、DDF、加权 SBM | `nonradial_models.py` | 计划中 |
+| 已完成 | Additive、RAM | `additive_models.py` | 已实现 |
+| 已完成 | 方向距离函数（DDF） | `directional_distance.py` | 已实现 |
 | 阶段 3 | 交叉效率、Context-dependent、Bootstrap | 各自脚本 | 计划中 |
 | 阶段 4 | 严格非期望产出 SBM、Malmquist/ML、共同前沿、弱可处置 DDF | `undesirable_sbm.py` 等 | 计划中 |
 | 阶段 5 | 窗口分析、动态 SBM、全局 Malmquist | `window_analysis.py` 等 | 计划中 |
