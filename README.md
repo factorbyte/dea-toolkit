@@ -82,10 +82,23 @@
 
 ### `malmquist_index.py`：Malmquist / Malmquist-Luenberger
 
-- 平衡面板的相邻期生产率指数；要求期别列与实体列
+- 平衡面板的相邻期或全局前沿生产率指数；要求期别列与实体列
 - `malmquist`：输出导向径向距离函数，不纳入非期望产出
 - `ml`：方向 g=(y, -b) 的 DDF，同时扩张期望产出、缩减非期望产出
+- `FRONTIER_MODE`：`adjacent`（相邻期）或 `global`（全局前沿）
 - 输出 M/ML、EC、TC；混合期 LP 不可行时留空
+
+### `window_analysis.py`：窗口分析
+
+- 滑动宽度为 `WINDOW_WIDTH` 的期别窗口，在每个窗口内做投入导向径向 DEA
+- 同一实体-期别观测跨窗口取平均，输出平均得分、参与窗口数与排名
+- 支持 `crs` / `vrs`；非期望产出按投入方向并入投入块
+
+### `dynamic_sbm.py`：动态 SBM（Tone–Tsutsui 2010）
+
+- 跨期非导向 SBM，结转变量按“好结转（越多越好）/坏结转（越少越好）”处理
+- 连续性与跨期松弛在同一个 LP 中求解，输出综合得分与各期得分
+- 要求平衡面板，结转变量须为正数；当前期非期望产出按投入方向处理
 
 ## 项目结构
 
@@ -103,7 +116,9 @@ dea-toolkit/
 ├── weak_disposability_ddf.py # 弱可处置性 DDF
 ├── meta_frontier.py          # 共同前沿与 TGR
 ├── malmquist_index.py        # Malmquist / Malmquist-Luenberger
-├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域分组）
+├── window_analysis.py        # 窗口分析
+├── dynamic_sbm.py            # Tone-Tsutsui 动态 SBM
+├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域分组、资本存量）
 ├── requirements.txt
 └── tests/
     ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
@@ -120,7 +135,9 @@ dea-toolkit/
     ├── test_undesirable_sbm.py
     ├── test_weak_disposability_ddf.py
     ├── test_meta_frontier.py
-    └── test_malmquist_index.py
+    ├── test_malmquist_index.py
+    ├── test_window_analysis.py
+    └── test_dynamic_sbm.py
 ```
 
 ## 安装
@@ -149,9 +166,11 @@ python undesirable_sbm.py
 python weak_disposability_ddf.py
 python meta_frontier.py
 python malmquist_index.py
+python window_analysis.py
+python dynamic_sbm.py
 ```
 
-径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`；环境/面板脚本另有 `GROUP_COLUMN`、`PERIOD_COLUMN`、`ENTITY_COLUMNS`、`INDEX_TYPE` 等。
+径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`；环境/面板脚本另有 `GROUP_COLUMN`、`PERIOD_COLUMN`、`ENTITY_COLUMNS`、`INDEX_TYPE`、`FRONTIER_MODE`、`WINDOW_WIDTH`、`GOOD_CARRY_OVER_COLUMNS`、`BAD_CARRY_OVER_COLUMNS` 等。
 
 2. 运行内置示例：
 
@@ -167,6 +186,8 @@ python undesirable_sbm.py --demo
 python weak_disposability_ddf.py --demo
 python meta_frontier.py --demo
 python malmquist_index.py --demo
+python window_analysis.py --demo --window 2
+python dynamic_sbm.py --demo
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -246,7 +267,15 @@ python meta_frontier.py --demo --returns-to-scale crs
 python malmquist_index.py --demo --index ml --returns-to-scale crs
 ```
 
-所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板脚本另支持 `--period-column`、`--entity-columns`、`--group-column`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+阶段五面板脚本的快速示例：
+
+```bash
+python window_analysis.py --demo --window 2 --returns-to-scale crs
+python dynamic_sbm.py --demo --returns-to-scale crs
+python malmquist_index.py --demo --index ml --frontier global
+```
+
+所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板脚本另支持 `--period-column`、`--entity-columns`、`--group-column`、`--good-carry-over-columns`、`--bad-carry-over-columns`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`、`--frontier`；窗口分析另有 `--window`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -254,19 +283,19 @@ python malmquist_index.py --demo --index ml --returns-to-scale crs
 python -m unittest discover -s tests -v
 ```
 
-当前共 102 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 113 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 
 `sample_data.csv` 为 4 个城市 × 3 年的面板示例：
 
 ```csv
-城市代码,年份,区域,资本投入,劳动投入,GDP,财政收入,工业废水排放量
-110000,2021,北部,800,600,1000,300,120
+城市代码,年份,区域,资本投入,劳动投入,GDP,财政收入,工业废水排放量,资本存量
+110000,2021,北部,800,600,1000,300,120,3000
 ...
 ```
 
-`区域` 列用于共同前沿/分组分析；Malmquist 需要 `年份` 与 `城市代码` 作为期别/实体列。
+`区域` 列用于共同前沿/分组分析；`资本存量` 用作动态 SBM 的好结转变量；Malmquist 需要 `年份` 与 `城市代码` 作为期别/实体列。
 
 当前所有脚本都要求指标为正数；非期望产出为 0 时需先处理（例如替换为很小的正数，或改用其他模型）。
 
@@ -281,7 +310,8 @@ python -m unittest discover -s tests -v
 - 交叉效率使用 CCR（CRS）乘数型；交叉效率均值对每一列在所有评价者（含自评）上取平均，进取/仁慈二级目标用于在自评效率相同时确定权重。
 - Context-dependent DEA 使用输出导向分层；吸引力 A 相对更差层，进步 P 相对更好层，边界层或不可行时留空。
 - Bootstrap 为同质平滑 bootstrap，不处理环境变量或异质前沿；默认带宽为 Silverman 经验规则，正式分析建议 B ≥ 1000，偏差校正得分可能超过 1。
-- 共同前沿要求分组列；Malmquist/ML 要求平衡面板（每个实体在每个期别都有观测）。ML 的 DDF 允许 β 为负以处理混合期参考技术。
+- 共同前沿要求分组列；Malmquist/ML 要求平衡面板（每个实体在每个期别都有观测）。ML 的 DDF 允许 β 为负以处理混合期参考技术；全局模式使用跨期合并前沿。
+- 窗口分析对每个窗口内所有实体-期别观测做投入导向径向 DEA；动态 SBM 要求平衡面板，好/坏结转变量须为正数，且当前实现只包含好/坏结转（不含 free/fixed 结转）。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -299,7 +329,8 @@ python -m unittest discover -s tests -v
 | 已完成 | 严格非期望产出 SBM | `undesirable_sbm.py` | 已实现 |
 | 已完成 | 弱可处置性 DDF | `weak_disposability_ddf.py` | 已实现 |
 | 已完成 | 共同前沿 | `meta_frontier.py` | 已实现 |
-| 已完成 | Malmquist / Malmquist-Luenberger | `malmquist_index.py` | 已实现 |
-| 阶段 5 | 窗口分析、动态 SBM、全局 Malmquist | `window_analysis.py` 等 | 计划中 |
+| 已完成 | Malmquist / Malmquist-Luenberger（相邻期/全局） | `malmquist_index.py` | 已实现 |
+| 已完成 | 窗口分析 | `window_analysis.py` | 已实现 |
+| 已完成 | 动态 SBM（好/坏结转） | `dynamic_sbm.py` | 已实现 |
 | 阶段 6 | 两阶段 / 网络 DEA | `network_dea.py` | 计划中 |
 | 阶段 7+ | 三阶段 DEA、权重约束、By-production、Min-max SBM、模糊/随机/区间 DEA、Inverse DEA、DEA-Tobit | 待定 | 计划中 |

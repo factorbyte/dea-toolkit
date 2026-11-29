@@ -58,6 +58,36 @@ class MalmquistTest(unittest.TestCase):
         np.testing.assert_allclose(result.malmquist, [1.0, 1.0], atol=1e-6)
         np.testing.assert_array_equal(result.valid_mask, [True, True])
 
+    def test_global_frontier_malmquist(self):
+        result = MalmquistModel(
+            "malmquist", "crs", frontier_mode="global"
+        ).solve(make_improvement_panel())
+        np.testing.assert_allclose(result.malmquist, [4.0, 1.0], atol=1e-6)
+        np.testing.assert_allclose(result.efficiency_change, [4.0, 1.0], atol=1e-6)
+        np.testing.assert_allclose(result.technical_change, [1.0, 1.0], atol=1e-6)
+
+    def test_global_frontier_no_change_panel(self):
+        result = MalmquistModel(
+            "malmquist", "crs", frontier_mode="global"
+        ).solve(make_no_change_panel())
+        np.testing.assert_allclose(result.malmquist, [1.0, 1.0], atol=1e-6)
+
+    def test_global_frontier_ml(self):
+        data = make_improvement_panel()
+        with_bad = DEAData(
+            data.dmu_names,
+            data.input_matrix,
+            data.desirable_output_matrix,
+            undesirable_output_matrix=np.ones((1, 4)),
+            periods=data.periods,
+            entities=data.entities,
+        )
+        result = MalmquistModel(
+            "ml", "crs", frontier_mode="global"
+        ).solve(with_bad)
+        # A 的期望产出从 1 改善到 4，非期望产出不变；全局 ML 反映这一改善。
+        np.testing.assert_allclose(result.malmquist, [1.6, 1.0], atol=1e-6)
+
     def test_unbalanced_panel_rejected(self):
         data = DEAData(
             dmu_names=["A-2021", "B-2021", "A-2022"],
@@ -72,6 +102,10 @@ class MalmquistTest(unittest.TestCase):
     def test_invalid_index_type(self):
         with self.assertRaises(ValueError):
             MalmquistModel("ml_index")
+
+    def test_invalid_frontier_mode(self):
+        with self.assertRaises(ValueError):
+            MalmquistModel("ml", frontier_mode="rolling")
 
     def test_records(self):
         result = MalmquistModel("malmquist").solve(make_improvement_panel())

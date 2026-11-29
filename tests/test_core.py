@@ -72,9 +72,11 @@ class DEADataFileTest(unittest.TestCase):
             path = os.path.join(temp_directory, "panel.csv")
             with open(path, "w", encoding="utf-8-sig", newline="") as file_handle:
                 writer = csv.writer(file_handle)
-                writer.writerow(["城市代码", "年份", "区域", "资本投入", "GDP"])
-                writer.writerow(["110000", "2021", "北部", "10", "20"])
-                writer.writerow(["310000", "2022", "南部", "20", "30"])
+                writer.writerow([
+                    "城市代码", "年份", "区域", "资本投入", "GDP", "资本存量"
+                ])
+                writer.writerow(["110000", "2021", "北部", "10", "20", "100"])
+                writer.writerow(["310000", "2022", "南部", "20", "30", "200"])
             column_names = ColumnNames(
                 dmu_columns=("城市代码", "年份"),
                 input_columns=("资本投入",),
@@ -82,11 +84,13 @@ class DEADataFileTest(unittest.TestCase):
                 period_column="年份",
                 entity_columns=("城市代码",),
                 group_column="区域",
+                good_carry_over_columns=("资本存量",),
             )
             data = DEAData.from_file(path, 0, column_names)
         self.assertEqual(data.periods, ["2021", "2022"])
         self.assertEqual(data.entities, ["110000", "310000"])
         self.assertEqual(data.groups, ["北部", "南部"])
+        np.testing.assert_allclose(data.good_carry_over_matrix, [[100.0, 200.0]])
 
     def test_read_excel(self):
         with tempfile.TemporaryDirectory() as temp_directory:
