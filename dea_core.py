@@ -375,7 +375,7 @@ class DEAData:
         if not np.isfinite(matrix).all():
             raise ValueError(f"{matrix_label}矩阵包含 NaN 或 Inf")
         if (matrix <= 0).any():
-            raise ValueError(f"{matrix_label}存在非正数；SBM 要求全部指标为正数（> 0）")
+            raise ValueError(f"{matrix_label}存在非正数；模型要求全部指标为正数（> 0）")
         return matrix
 
     @staticmethod
@@ -440,7 +440,7 @@ def assign_ranks_with_ties(scores: ArrayLike) -> np.ndarray:
     return ranks
 
 
-def display_width(text: str) -> int:
+def _display_width(text: str) -> int:
     """按终端显示宽度计算字符串长度（中日韩全角字符按 2 计）。
 
     参数:
@@ -462,14 +462,14 @@ def format_table(table_header: Sequence[str], table_rows: Sequence[Sequence[str]
     """
     all_rows = [list(table_header)] + [list(row) for row in table_rows]
     column_widths = [
-        max(display_width(row[column]) for row in all_rows)
+        max(_display_width(row[column]) for row in all_rows)
         for column in range(len(table_header))
     ]
     formatted_lines = []
     for row_index, row in enumerate(all_rows):
         cells = []
         for column, cell in enumerate(row):
-            padding = " " * (column_widths[column] - display_width(cell))
+            padding = " " * (column_widths[column] - _display_width(cell))
             cells.append(cell + padding if column == 0 else padding + cell)
         formatted_lines.append("  ".join(cells))
         if row_index == 0:
@@ -493,17 +493,20 @@ def write_csv_records(path: str, records: list[dict[str, object]]) -> None:
         writer.writerows(records)
 
 
-def solve_lp(objective_coefficients: ArrayLike, *, A_ub: ArrayLike | None = None,
-             b_ub: ArrayLike | None = None, A_eq: ArrayLike | None = None,
-             b_eq: ArrayLike | None = None, context: str,
-             require_success: bool = True) -> OptimizeResult:
+def solve_linear_program(objective_coefficients: ArrayLike, *,
+                         inequality_matrix: ArrayLike | None = None,
+                         inequality_rhs: ArrayLike | None = None,
+                         equality_matrix: ArrayLike | None = None,
+                         equality_rhs: ArrayLike | None = None,
+                         error_context: str,
+                         require_success: bool = True) -> OptimizeResult:
     """求解非负变量线性规划（HiGHS，固定关闭 presolve）。
 
     参数:
         objective_coefficients: 目标函数系数
-        A_ub/b_ub: 不等式约束 A_ub x <= b_ub
-        A_eq/b_eq: 等式约束 A_eq x = b_eq
-        context: 失败信息前缀（含模型名与 DMU 序号）
+        inequality_matrix/inequality_rhs: 不等式约束 inequality_matrix x <= inequality_rhs
+        equality_matrix/equality_rhs: 等式约束 equality_matrix x = equality_rhs
+        error_context: 错误信息前缀（含模型名与 DMU 序号）
         require_success: 为 True 时求解失败抛 RuntimeError；
             为 False 时返回结果供调用方判断不可行等状态
     返回:
@@ -511,12 +514,14 @@ def solve_lp(objective_coefficients: ArrayLike, *, A_ub: ArrayLike | None = None
     """
     variable_count = int(np.size(objective_coefficients))
     solution = linprog(
-        objective_coefficients, A_ub=A_ub, b_ub=b_ub, A_eq=A_eq, b_eq=b_eq,
+        objective_coefficients,
+        A_ub=inequality_matrix, b_ub=inequality_rhs,
+        A_eq=equality_matrix, b_eq=equality_rhs,
         bounds=[(0.0, None)] * variable_count,
         method="highs", options={"presolve": False},
     )
     if require_success and not solution.success:
-        raise RuntimeError(f"{context}: {solution.message}")
+        raise RuntimeError(f"{error_context}: {solution.message}")
     return solution
 
 
@@ -543,110 +548,115 @@ class PreparedData:
     source_description: str
 
 
-def add_data_arguments(argument_parser: argparse.ArgumentParser) -> None:
-    """为模型脚本添加通用的数据与输出命令行参数。
+@dataclass(frozen=True)
+class DataCommandLine:
+    """数据类命令行参数：注册参数、合并配置区、读取并校验数据。"""
 
-    参数:
-        argument_parser: 目标 argparse 解析器
-    副作用:
-        向解析器注册参数；缺省值留空，由 prepare_data 回落到配置区
-    """
-    argument_parser.add_argument("data_file", nargs="?", default=None,
-                                 help="数据文件路径（.csv/.xlsx/.xlsm）；缺省用 DATA_FILE")
-    argument_parser.add_argument("--sheet", default=None,
-                                 help="Excel 工作表名或序号；缺省用 EXCEL_SHEET")
-    argument_parser.add_argument("--dmu-columns", "--dmu-cols", nargs="+", metavar="列名",
-                                 default=None,
-                                 help="DMU 标识列（可多列）；缺省用 DMU_COLUMNS")
-    argument_parser.add_argument("--input-columns", "--inputs", nargs="+", metavar="列名",
-                                 default=None,
-                                 help="投入指标列；缺省用 INPUT_COLUMNS")
-    argument_parser.add_argument("--desirable-output-columns", "--outputs",
-                                 nargs="+", metavar="列名", default=None,
-                                 help="期望产出列；缺省用 DESIRABLE_OUTPUT_COLUMNS")
-    argument_parser.add_argument("--undesirable-output-columns", "--bad-outputs",
-                                 nargs="+", metavar="列名", default=None,
-                                 help="非期望产出列；缺省用 UNDESIRABLE_OUTPUT_COLUMNS（可为空）")
-    argument_parser.add_argument("--result-file", "--out", metavar="文件", default=None,
-                                 help="将完整结果写入 CSV；缺省用 RESULT_FILE")
-    argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
+    settings: DataSettings
+    script_directory: str
 
+    def add_arguments(self, argument_parser: argparse.ArgumentParser) -> None:
+        """向模型脚本的参数解析器注册通用数据与输出参数。
 
-def prepare_data(arguments: argparse.Namespace, settings: DataSettings,
-                 script_directory: str) -> PreparedData:
-    """把命令行参数与顶部配置区合并，读取并校验数据。
+        参数:
+            argument_parser: 目标 argparse 解析器
+        副作用:
+            注册参数；缺省值留空，由 prepare 回落到配置区
+        """
+        argument_parser.add_argument("data_file", nargs="?", default=None,
+                                     help="数据文件路径（.csv/.xlsx/.xlsm）；缺省用 DATA_FILE")
+        argument_parser.add_argument("--sheet", default=None,
+                                     help="Excel 工作表名或序号；缺省用 EXCEL_SHEET")
+        argument_parser.add_argument("--dmu-columns", "--dmu-cols", nargs="+", metavar="列名",
+                                     default=None,
+                                     help="DMU 标识列（可多列）；缺省用 DMU_COLUMNS")
+        argument_parser.add_argument("--input-columns", "--inputs", nargs="+", metavar="列名",
+                                     default=None,
+                                     help="投入指标列；缺省用 INPUT_COLUMNS")
+        argument_parser.add_argument("--desirable-output-columns", "--outputs",
+                                     nargs="+", metavar="列名", default=None,
+                                     help="期望产出列；缺省用 DESIRABLE_OUTPUT_COLUMNS")
+        argument_parser.add_argument("--undesirable-output-columns", "--bad-outputs",
+                                     nargs="+", metavar="列名", default=None,
+                                     help="非期望产出列；缺省用 UNDESIRABLE_OUTPUT_COLUMNS（可为空）")
+        argument_parser.add_argument("--result-file", "--out", metavar="文件", default=None,
+                                     help="将完整结果写入 CSV；缺省用 RESULT_FILE")
+        argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
 
-    参数:
-        arguments: argparse 解析结果（须含 add_data_arguments 注册的字段）
-        settings: 顶部配置区提供的缺省设置
-        script_directory: 脚本所在目录，用于解析相对数据路径
-    返回:
-        PreparedData
-    """
-    result_file = (
-        arguments.result_file if arguments.result_file is not None else settings.result_file
-    )
-    if arguments.demo:
+    def prepare(self, arguments: argparse.Namespace) -> PreparedData:
+        """合并命令行参数与顶部配置区，读取并校验数据。
+
+        参数:
+            arguments: argparse 解析结果（须含 add_arguments 注册的字段）
+        返回:
+            PreparedData
+        """
+        result_file = (
+            arguments.result_file if arguments.result_file is not None
+            else self.settings.result_file
+        )
+        if arguments.demo:
+            return PreparedData(
+                data=DEAData.demo(),
+                column_names=DEMO_COLUMN_NAMES,
+                result_file=result_file,
+                source_description=DEMO_SOURCE_DESCRIPTION,
+            )
+
+        data_file = arguments.data_file or self.settings.data_file
+        if not data_file:
+            raise ValueError("未设置数据文件：请修改文件顶部的 DATA_FILE，或使用 --demo")
+        data_file = self._locate_data_file(data_file)
+        sheet_selector = (
+            arguments.sheet if arguments.sheet is not None else self.settings.excel_sheet
+        )
+        column_names = ColumnNames(
+            dmu_columns=tuple(
+                arguments.dmu_columns if arguments.dmu_columns is not None
+                else self.settings.dmu_columns
+            ),
+            input_columns=tuple(
+                arguments.input_columns if arguments.input_columns is not None
+                else self.settings.input_columns
+            ),
+            desirable_output_columns=tuple(
+                arguments.desirable_output_columns
+                if arguments.desirable_output_columns is not None
+                else self.settings.desirable_output_columns
+            ),
+            undesirable_output_columns=tuple(
+                arguments.undesirable_output_columns
+                if arguments.undesirable_output_columns is not None
+                else self.settings.undesirable_output_columns
+            ),
+        )
+        data = DEAData.from_file(data_file, sheet_selector, column_names)
+        source_description = (
+            f"{data_file}（工作表: {sheet_selector}）"
+            if data_file.lower().endswith((".xlsx", ".xlsm")) else data_file
+        )
         return PreparedData(
-            data=DEAData.demo(),
-            column_names=DEMO_COLUMN_NAMES,
+            data=data,
+            column_names=column_names,
             result_file=result_file,
-            source_description=DEMO_SOURCE_DESCRIPTION,
+            source_description=source_description,
         )
 
-    data_file = arguments.data_file or settings.data_file
-    if not data_file:
-        raise ValueError("未设置数据文件：请修改文件顶部的 DATA_FILE，或使用 --demo")
-    data_file = locate_data_file(data_file, script_directory)
-    sheet_selector = arguments.sheet if arguments.sheet is not None else settings.excel_sheet
-    column_names = ColumnNames(
-        dmu_columns=tuple(
-            arguments.dmu_columns if arguments.dmu_columns is not None else settings.dmu_columns
-        ),
-        input_columns=tuple(
-            arguments.input_columns if arguments.input_columns is not None
-            else settings.input_columns
-        ),
-        desirable_output_columns=tuple(
-            arguments.desirable_output_columns
-            if arguments.desirable_output_columns is not None
-            else settings.desirable_output_columns
-        ),
-        undesirable_output_columns=tuple(
-            arguments.undesirable_output_columns
-            if arguments.undesirable_output_columns is not None
-            else settings.undesirable_output_columns
-        ),
-    )
-    data = DEAData.from_file(data_file, sheet_selector, column_names)
-    source_description = (
-        f"{data_file}（工作表: {sheet_selector}）"
-        if data_file.lower().endswith((".xlsx", ".xlsm")) else data_file
-    )
-    return PreparedData(
-        data=data,
-        column_names=column_names,
-        result_file=result_file,
-        source_description=source_description,
-    )
+    def _locate_data_file(self, data_file: str) -> str:
+        """定位数据文件路径。
 
-
-def locate_data_file(data_file: str, script_directory: str) -> str:
-    """定位数据文件路径。
-
-    参数:
-        data_file: 用户配置或命令行给出的路径
-        script_directory: 脚本所在目录（相对路径的第二候选位置）
-    返回:
-        可读取的文件路径；找不到时抛出带操作提示的 ValueError
-    """
-    if not os.path.isabs(data_file) and not os.path.exists(data_file):
-        alternative_path = os.path.join(script_directory, data_file)
-        if os.path.exists(alternative_path):
-            data_file = alternative_path
-    if not os.path.exists(data_file):
-        raise ValueError(
-            f"数据文件不存在: {data_file}\n"
-            "请修改文件顶部的 DATA_FILE 配置，或先用 --demo 查看内置示例"
-        )
-    return data_file
+        参数:
+            data_file: 用户配置或命令行给出的路径
+        返回:
+            可读取的文件路径；找不到时抛出带操作提示的 ValueError
+        """
+        if not os.path.isabs(data_file) and not os.path.exists(data_file):
+            alternative_path = os.path.join(self.script_directory, data_file)
+            if os.path.exists(alternative_path):
+                data_file = alternative_path
+        if not os.path.exists(data_file):
+            raise ValueError(
+                f"数据文件不存在: {data_file}\n"
+                "请修改文件顶部的 DATA_FILE 配置，或先用 --demo 查看内置示例"
+            )
+        return data_file

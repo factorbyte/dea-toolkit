@@ -16,10 +16,10 @@
 
 结构：
   - 顶部【用户配置区】：数据路径、导向、规模报酬与指标变量；
-  - dea_core.py   数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - RadialModel   CCR/BCC 两阶段求解；
-  - RadialResult  结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
+  - dea_core.py              数据读取与校验、报表/CSV 辅助、线性规划求解；
+  - RadialModel              CCR/BCC 两阶段求解；
+  - RadialResult             结果、控制台报表与 CSV 导出；
+  - CommandLineApplication   命令行应用入口。
 
 用法：
   python radial_models.py                   # 使用文件顶部配置区
@@ -59,18 +59,30 @@ import numpy as np
 
 from dea_core import (
     ColumnNames,
+    DataCommandLine,
     DataSettings,
     DEAData,
     EFFICIENCY_TOLERANCE,
     MIN_SCALING_FACTOR,
     SCORE_DECIMALS,
-    add_data_arguments,
     assign_ranks_with_ties,
     format_table,
-    prepare_data,
     round_score,
-    solve_lp,
+    solve_linear_program,
     write_csv_records,
+)
+
+DATA_COMMAND_LINE = DataCommandLine(
+    settings=DataSettings(
+        data_file=DATA_FILE,
+        excel_sheet=EXCEL_SHEET,
+        dmu_columns=tuple(DMU_COLUMNS),
+        input_columns=tuple(INPUT_COLUMNS),
+        desirable_output_columns=tuple(DESIRABLE_OUTPUT_COLUMNS),
+        undesirable_output_columns=tuple(UNDESIRABLE_OUTPUT_COLUMNS),
+        result_file=RESULT_FILE,
+    ),
+    script_directory=os.path.dirname(os.path.abspath(__file__)),
 )
 
 
@@ -85,7 +97,7 @@ class RadialResult:
     standard_radial_values: np.ndarray       # 标准阶段原始值：投入导向 θ / 产出导向 φ
     super_radial_values: np.ndarray          # 超效率阶段原始值（未计算或不可行为 NaN）
     efficiency_mask: np.ndarray              # 是否标准径向有效（bool）
-    super_feasible: np.ndarray               # 超效率 LP 是否求解成功（bool）
+    super_feasible: np.ndarray               # 超效率线性规划是否求解成功（bool）
     ranks: np.ndarray                        # 按最终得分的名次（并列取最小名次）
     orientation: str
     returns_to_scale: str
@@ -274,7 +286,7 @@ class RadialModel:
         standard_scores = np.empty(n_dmus)
         standard_radial_values = np.empty(n_dmus)
         for dmu_index in range(n_dmus):
-            score, radial_value = self._solve_standard(
+            score, radial_value = self._solve_standard_efficiency(
                 model_inputs, desirable_outputs, dmu_index
             )
             standard_scores[dmu_index] = score
@@ -291,8 +303,10 @@ class RadialModel:
         if self.score_mode == "super":
             final_scores = standard_scores.copy()
             for dmu_index in np.flatnonzero(efficiency_mask):
-                feasible, super_score, super_radial_value, message = self._solve_super(
-                    model_inputs, desirable_outputs, int(dmu_index)
+                feasible, super_score, super_radial_value, failure_message = (
+                    self._solve_super_efficiency(
+                        model_inputs, desirable_outputs, int(dmu_index)
+                    )
                 )
                 if not feasible:
                     final_scores[dmu_index] = 1.0
@@ -300,7 +314,9 @@ class RadialModel:
                         f"有效 DMU '{data.dmu_names[dmu_index]}' 的径向超效率不可行"
                         f"（{self.returns_to_scale}），最终得分按 1.0 处理"
                     )
-                    notes.append(f"{note}：{message}" if message else note)
+                    notes.append(
+                        f"{note}：{failure_message}" if failure_message else note
+                    )
                     continue
                 super_feasible[dmu_index] = True
                 super_efficiency_scores[dmu_index] = super_score
@@ -335,8 +351,9 @@ class RadialModel:
             notes=notes,
         )
 
-    def _solve_standard(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray,
-                        dmu_index: int) -> tuple[float, float]:
+    def _solve_standard_efficiency(self, model_inputs: np.ndarray,
+                                   desirable_outputs: np.ndarray,
+                                   dmu_index: int) -> tuple[float, float]:
         """求解第 dmu_index 个 DMU 的标准 CCR/BCC 径向线性规划。
 
         投入导向： min θ, Xλ ≤ θx_o, Yλ ≥ y_o, Σλ = 1（仅 VRS）
@@ -365,10 +382,11 @@ class RadialModel:
             objective_coefficients[n_dmus] = 1.0
             inequality_matrix[:n_inputs, n_dmus] = -dmu_inputs
             inequality_rhs[n_inputs:] = -dmu_outputs
-            solution = solve_lp(
-                objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-                A_eq=equality_matrix, b_eq=equality_rhs,
-                context=f"投入导向径向模型求解失败（第 {dmu_index + 1} 个 DMU）",
+            solution = solve_linear_program(
+                objective_coefficients,
+                inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+                equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+                error_context=f"投入导向径向模型求解失败（第 {dmu_index + 1} 个 DMU）",
             )
             theta = float(solution.x[n_dmus])
             return theta, theta
@@ -376,10 +394,11 @@ class RadialModel:
         objective_coefficients[n_dmus] = -1.0
         inequality_matrix[n_inputs:, n_dmus] = dmu_outputs
         inequality_rhs[:n_inputs] = dmu_inputs
-        solution = solve_lp(
-            objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-            A_eq=equality_matrix, b_eq=equality_rhs,
-            context=f"产出导向径向模型求解失败（第 {dmu_index + 1} 个 DMU）",
+        solution = solve_linear_program(
+            objective_coefficients,
+            inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+            equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+            error_context=f"产出导向径向模型求解失败（第 {dmu_index + 1} 个 DMU）",
         )
         phi = float(solution.x[n_dmus])
         if phi <= MIN_SCALING_FACTOR:
@@ -388,8 +407,9 @@ class RadialModel:
             )
         return 1.0 / phi, phi
 
-    def _solve_super(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray,
-                     dmu_index: int) -> tuple[bool, float, float, str]:
+    def _solve_super_efficiency(self, model_inputs: np.ndarray,
+                                desirable_outputs: np.ndarray,
+                                dmu_index: int) -> tuple[bool, float, float, str]:
         """求解第 dmu_index 个 DMU 的超效率径向线性规划（自身移出参考集）。
 
         投入导向： min θ, X_{≠o}λ ≤ θx_o, Y_{≠o}λ ≥ y_o, Σλ = 1（仅 VRS）
@@ -427,10 +447,11 @@ class RadialModel:
             objective_coefficients[n_other_dmus] = 1.0
             inequality_matrix[:n_inputs, n_other_dmus] = -dmu_inputs
             inequality_rhs[n_inputs:] = -dmu_outputs
-            solution = solve_lp(
-                objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-                A_eq=equality_matrix, b_eq=equality_rhs,
-                context=f"投入导向径向超效率求解失败（第 {dmu_index + 1} 个 DMU）",
+            solution = solve_linear_program(
+                objective_coefficients,
+                inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+                equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+                error_context=f"投入导向径向超效率求解失败（第 {dmu_index + 1} 个 DMU）",
                 require_success=False,
             )
             if not solution.success:
@@ -441,10 +462,11 @@ class RadialModel:
         objective_coefficients[n_other_dmus] = -1.0
         inequality_matrix[n_inputs:, n_other_dmus] = dmu_outputs
         inequality_rhs[:n_inputs] = dmu_inputs
-        solution = solve_lp(
-            objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-            A_eq=equality_matrix, b_eq=equality_rhs,
-            context=f"产出导向径向超效率求解失败（第 {dmu_index + 1} 个 DMU）",
+        solution = solve_linear_program(
+            objective_coefficients,
+            inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+            equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+            error_context=f"产出导向径向超效率求解失败（第 {dmu_index + 1} 个 DMU）",
             require_success=False,
         )
         if not solution.success:
@@ -463,7 +485,7 @@ class RadialModel:
             n_variables: 决策变量总数
             n_lambdas: λ 变量个数
         返回:
-            (A_eq, b_eq)
+            (equality_matrix, equality_rhs)
         """
         if self.returns_to_scale == "crs":
             return None, None
@@ -547,7 +569,7 @@ class CommandLineApplication:
                 "  python radial_models.py --demo --orientation input\n"
             ),
         )
-        add_data_arguments(argument_parser)
+        DATA_COMMAND_LINE.add_arguments(argument_parser)
         argument_parser.add_argument("--orientation", "--orient",
                                      choices=("input", "output"), default=None,
                                      help="模型导向: input=投入导向, output=产出导向；"
@@ -582,19 +604,7 @@ class CommandLineApplication:
         efficiency_tolerance = (
             arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = prepare_data(
-            arguments,
-            DataSettings(
-                data_file=DATA_FILE,
-                excel_sheet=EXCEL_SHEET,
-                dmu_columns=tuple(DMU_COLUMNS),
-                input_columns=tuple(INPUT_COLUMNS),
-                desirable_output_columns=tuple(DESIRABLE_OUTPUT_COLUMNS),
-                undesirable_output_columns=tuple(UNDESIRABLE_OUTPUT_COLUMNS),
-                result_file=RESULT_FILE,
-            ),
-            script_directory=os.path.dirname(os.path.abspath(__file__)),
-        )
+        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
         return PreparedRun(
             data=prepared_data.data,
             column_names=prepared_data.column_names,

@@ -169,7 +169,7 @@ class ValidationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             RadialModel(orientation="sideways")
 
-    def test_super_requires_two_dmus(self):
+    def test_super_requires_at_least_two_dmus(self):
         data = DEAData(["A"], np.array([[1.0]]), np.array([[1.0]]))
         with self.assertRaises(ValueError):
             RadialModel(score_mode="super").solve(data)

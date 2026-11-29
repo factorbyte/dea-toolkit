@@ -11,10 +11,10 @@
 
 结构：
   - 顶部【用户配置区】：数据路径与投入/期望产出/非期望产出变量；
-  - dea_core.py   数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - SBMModel      标准 SBM 与超效率 SBM 求解；
-  - DEAResult     结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口（解析参数、调用模型、输出结果）。
+  - dea_core.py              数据读取与校验、报表/CSV 辅助、线性规划求解；
+  - SBMModel                 标准 SBM 与超效率 SBM 求解；
+  - SBMResult                结果、控制台报表与 CSV 导出；
+  - CommandLineApplication   命令行应用入口（解析参数、调用模型、输出结果）。
 
 数据：CSV / Excel（.xlsx/.xlsm）均可；每个 DMU 一行；所有指标须为正数。
 面板数据中 DMU 是“城市-年份”观测，可用多列自动拼接名称。
@@ -57,23 +57,35 @@ import numpy as np
 
 from dea_core import (
     ColumnNames,
+    DataCommandLine,
     DataSettings,
     DEAData,
     EFFICIENCY_TOLERANCE,
     MIN_SCALING_FACTOR,
     SCORE_DECIMALS,
-    add_data_arguments,
     assign_ranks_with_ties,
     format_table,
-    prepare_data,
     round_score,
-    solve_lp,
+    solve_linear_program,
     write_csv_records,
+)
+
+DATA_COMMAND_LINE = DataCommandLine(
+    settings=DataSettings(
+        data_file=DATA_FILE,
+        excel_sheet=EXCEL_SHEET,
+        dmu_columns=tuple(DMU_COLUMNS),
+        input_columns=tuple(INPUT_COLUMNS),
+        desirable_output_columns=tuple(DESIRABLE_OUTPUT_COLUMNS),
+        undesirable_output_columns=tuple(UNDESIRABLE_OUTPUT_COLUMNS),
+        result_file=RESULT_FILE,
+    ),
+    script_directory=os.path.dirname(os.path.abspath(__file__)),
 )
 
 
 @dataclass
-class DEAResult:
+class SBMResult:
     """一次 DEA 求解的结果，含报表与 CSV 导出。"""
 
     dmu_names: list[str]                     # DMU 名称
@@ -248,13 +260,13 @@ class SBMModel:
         self.score_mode = score_mode
         self.efficiency_tolerance = float(efficiency_tolerance)
 
-    def solve(self, data: DEAData) -> DEAResult:
+    def solve(self, data: DEAData) -> SBMResult:
         """执行两阶段求解：标准 SBM → 对有效 DMU 追加超效率 SBM。
 
         参数:
             data: 已完成 IO 校验的 DEAData
         返回:
-            DEAResult（得分、排名、松弛与提示）
+            SBMResult（得分、排名、松弛与提示）
         副作用:
             无；共求解 n 个标准 SBM 线性规划，并对每个有效 DMU 追加一个超效率规划
         """
@@ -309,7 +321,7 @@ class SBMModel:
             final_scores = np.minimum(standard_scores, 1.0)
             ranks = assign_ranks_with_ties(final_scores)
 
-        return DEAResult(
+        return SBMResult(
             dmu_names=data.dmu_names,
             final_scores=final_scores,
             standard_scores=standard_scores,
@@ -385,10 +397,11 @@ class SBMModel:
             constraint_matrix[convexity_row, :n_dmus] = 1.0
             constraint_matrix[convexity_row, scale_column] = -1.0
 
-        # 此类 LP 约束少、规模小；实测关闭 presolve 明显更快且结果一致
-        solution = solve_lp(
-            objective_coefficients, A_eq=constraint_matrix, b_eq=constraint_rhs,
-            context=f"标准 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
+        # 此类线性规划问题约束少、规模小；实测关闭 presolve 明显更快且结果一致
+        solution = solve_linear_program(
+            objective_coefficients,
+            equality_matrix=constraint_matrix, equality_rhs=constraint_rhs,
+            error_context=f"标准 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
         )
 
         scaling_factor = solution.x[scale_column]
@@ -482,11 +495,12 @@ class SBMModel:
             equality_matrix[1, lambda_start_column:scale_column] = 1.0
             equality_matrix[1, scale_column] = -1.0
 
-        # 此类 LP 约束少、规模小；实测关闭 presolve 明显更快且结果一致
-        solution = solve_lp(
-            objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-            A_eq=equality_matrix, b_eq=equality_rhs,
-            context=f"超效率 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
+        # 此类线性规划问题约束少、规模小；实测关闭 presolve 明显更快且结果一致
+        solution = solve_linear_program(
+            objective_coefficients,
+            inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+            equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+            error_context=f"超效率 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
         )
         return float(solution.fun)
 
@@ -564,7 +578,7 @@ class CommandLineApplication:
                 "  python super_sbm.py --demo --returns-to-scale vrs\n"
             ),
         )
-        add_data_arguments(argument_parser)
+        DATA_COMMAND_LINE.add_arguments(argument_parser)
         argument_parser.add_argument("--returns-to-scale", "--rts",
                                      choices=("crs", "vrs"), default=None,
                                      help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
@@ -594,19 +608,7 @@ class CommandLineApplication:
         efficiency_tolerance = (
             arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = prepare_data(
-            arguments,
-            DataSettings(
-                data_file=DATA_FILE,
-                excel_sheet=EXCEL_SHEET,
-                dmu_columns=tuple(DMU_COLUMNS),
-                input_columns=tuple(INPUT_COLUMNS),
-                desirable_output_columns=tuple(DESIRABLE_OUTPUT_COLUMNS),
-                undesirable_output_columns=tuple(UNDESIRABLE_OUTPUT_COLUMNS),
-                result_file=RESULT_FILE,
-            ),
-            script_directory=os.path.dirname(os.path.abspath(__file__)),
-        )
+        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
         return PreparedRun(
             data=prepared_data.data,
             column_names=prepared_data.column_names,
