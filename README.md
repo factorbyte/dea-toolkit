@@ -419,6 +419,7 @@ python -m unittest discover -s tests -v
 - Inverse DEA 是比例投入反推（α×原投入），不是逐项非比例反推；DEA-Tobit 使用上限 1 的右截断 MLE，标准误由数值 Hessian 计算。
 - 权重约束模型为 CRS 乘数型，比例界以第一项指标为基准；By-production 为简化版：T1 运营效率 + T2 污染性投入不扩张下的非期望产出比率，二者等权合成。
 - 区间/模糊 DEA 的端点效率按“自身最差/最好、参考集相反端点”定义；CRS 上界可超过 1，VRS 端点可能不可行（留空并提示）。随机 DEA 的乘性扰动为对数正态（中位数 1），模拟结果依赖 `SIGMA`、模拟次数与随机种子，正式分析建议模拟次数 ≥ 500。
+- Min-max SBM 暂不实现：文献中该名称至少对应两种差异很大的模型——SBM-Max（Sueyoshi–Seki，枚举参考集子集取最大效率的排序方法）与区间/稳健 min-max（针对不确定数据或权重最小化最坏情形效率）。两者的决策变量、约束与输出含义均不同，无法由一个脚本合理覆盖，故未纳入工具包。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -447,4 +448,4 @@ python -m unittest discover -s tests -v
 | 已完成 | By-production（简化） | `by_production.py` | 已实现 |
 | 已完成 | 区间 / 模糊 DEA | `interval_dea.py` | 已实现 |
 | 已完成 | 随机 DEA（蒙特卡洛） | `stochastic_dea.py` | 已实现 |
-| 阶段 7c | Min-max SBM | 待定 | 计划中（模型定义待确认） |
+| 未实现 | Min-max SBM | — | 暂不实现（两种文献含义差异过大，见“说明”） |
