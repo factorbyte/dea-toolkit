@@ -15,35 +15,7 @@
   采用对称相对扩散 p。
 
 非期望产出按投入方向并入投入块（越少越好），并随投入区间变化。
-
-结构：
-  - 顶部【用户配置区】：数据路径、区间/模糊模式与不确定度；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - IntervalDEAModel  下界/上界/中心效率；
-  - IntervalDEAResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python interval_dea.py                    # 使用文件顶部配置区
-  python interval_dea.py --demo             # 内置 4 城市 × 3 年示例
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-MODE = "interval"            # "interval" 或 "fuzzy"
-UNCERTAINTY_PERCENT = 0.05   # 相对扩散比例，例如 0.05 = ±5%
-RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -66,6 +38,21 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+MODE = "interval"            # "interval" 或 "fuzzy"
+UNCERTAINTY_PERCENT = 0.05   # 相对扩散比例，例如 0.05 = ±5%
+RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -167,19 +154,12 @@ class IntervalDEAResult:
 
 
 class IntervalDEAModel:
-    """区间/模糊 DEA 求解器（投入导向径向）。
-
-    参数:
-        mode: "interval" 或 "fuzzy"
-        uncertainty_percent: 相对扩散比例
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定中心有效的容差
-    """
+    """区间/模糊 DEA 求解器（投入导向径向）。"""
 
     def __init__(self, mode: str = "interval",
                  uncertainty_percent: float = 0.05,
                  returns_to_scale: str = "crs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         mode = mode.lower()
         returns_to_scale = returns_to_scale.lower()
         if mode not in ("interval", "fuzzy"):
@@ -260,19 +240,7 @@ class IntervalDEAModel:
     def _solve_radial(self, own_inputs: np.ndarray, own_outputs: np.ndarray,
                       peer_inputs: np.ndarray, peer_outputs: np.ndarray,
                       dmu_index: int) -> float | None:
-        """在给定端点数据下求解投入导向径向效率。
-
-        参数:
-            own_inputs: 被评价 DMU 的投入端点数据。
-            own_outputs: 被评价 DMU 的产出端点数据。
-            peer_inputs: 参考集所有 DMU 的投入端点数据。
-            peer_outputs: 参考集所有 DMU 的产出端点数据。
-            dmu_index: 被评价 DMU 下标。
-        返回:
-            θ；端点 LP 不可行时返回 None。
-        副作用:
-            无；求解一个线性规划。
-        """
+        """在给定端点数据下求解投入导向径向效率。"""
         n_inputs, n_dmus = peer_inputs.shape
         n_outputs = peer_outputs.shape[0]
         n_variables = n_dmus + 1
@@ -307,101 +275,66 @@ class IntervalDEAModel:
         return equality, np.array([1.0])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="区间/模糊 DEA：投入产出的相对不确定度边界；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python interval_dea.py --demo --uncertainty 0.05\n"
+            "  python interval_dea.py --demo --mode fuzzy --uncertainty 0.1\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--mode", choices=("interval", "fuzzy"), default=None,
+                                 help="模式: interval 或 fuzzy；缺省用 MODE")
+    argument_parser.add_argument("--uncertainty", type=float, default=None,
+                                 help="相对不确定度；缺省用 UNCERTAINTY_PERCENT")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    mode: str
-    uncertainty_percent: float
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = IntervalDEAModel(
-                mode=prepared_run.mode,
-                uncertainty_percent=prepared_run.uncertainty_percent,
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="区间/模糊 DEA：投入产出的相对不确定度边界；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python interval_dea.py --demo --uncertainty 0.05\n"
-                "  python interval_dea.py --demo --mode fuzzy --uncertainty 0.1\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--mode", choices=("interval", "fuzzy"), default=None,
-                                     help="模式: interval 或 fuzzy；缺省用 MODE")
-        argument_parser.add_argument("--uncertainty", type=float, default=None,
-                                     help="相对不确定度；缺省用 UNCERTAINTY_PERCENT")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
-        mode = arguments.mode if arguments.mode is not None else MODE
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
+        mode = args.mode if args.mode is not None else MODE
         uncertainty_percent = (
-            arguments.uncertainty if arguments.uncertainty is not None
+            args.uncertainty if args.uncertainty is not None
             else UNCERTAINTY_PERCENT
         )
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        efficiency_tolerance = EFFICIENCY_TOLERANCE
+        model = IntervalDEAModel(
             mode=mode,
             uncertainty_percent=uncertainty_percent,
             returns_to_scale=returns_to_scale,
-            efficiency_tolerance=EFFICIENCY_TOLERANCE,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
+            efficiency_tolerance=efficiency_tolerance,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

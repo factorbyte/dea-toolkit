@@ -13,37 +13,7 @@
          Y_ref·λ ≥ y_o
          λ ≥ 0（VRS 加 Σλ = 1）
 非期望产出按投入方向并入投入块（越少越好）。
-
-结构：
-  - 顶部【用户配置区】：数据路径、窗口宽度与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - WindowAnalysisModel   窗口内径向 DEA；
-  - WindowAnalysisResult  结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python window_analysis.py                    # 使用文件顶部配置区
-  python window_analysis.py --demo             # 内置 4 城市 × 3 年示例
-  python window_analysis.py 数据.xlsx --window 3 --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-PERIOD_COLUMN = "年份"
-ENTITY_COLUMNS = ["城市代码"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-WINDOW_WIDTH = 3             # 窗口宽度（期数）
-RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -66,6 +36,22 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+PERIOD_COLUMN = "年份"
+ENTITY_COLUMNS = ["城市代码"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+WINDOW_WIDTH = 3             # 窗口宽度（期数）
+RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -168,16 +154,10 @@ class WindowAnalysisResult:
 
 
 class WindowAnalysisModel:
-    """窗口分析求解器（投入导向径向）。
-
-    参数:
-        window_width: 窗口宽度（期数，≥2）
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定有效性的容差
-    """
+    """窗口分析求解器（投入导向径向）。"""
 
     def __init__(self, window_width: int = 3, returns_to_scale: str = "crs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         if not isinstance(window_width, int) or window_width < 2:
             raise ValueError("window_width 必须为不小于 2 的整数")
         returns_to_scale = returns_to_scale.lower()
@@ -194,15 +174,6 @@ class WindowAnalysisModel:
 
         处理逻辑：按时间排序期别 → 滑动窗口 → 每个窗口内求所有观测的投入导向
         径向效率 → 对每个观测跨窗口取平均。
-
-        参数:
-            data: 含期别/实体元数据的面板 DEAData。
-
-        返回:
-            WindowAnalysisResult。
-
-        副作用:
-            无；每个窗口内的每个观测求解一个线性规划。
         """
         periods = sorted(set(data.periods))
         if not periods or any(not period for period in periods):
@@ -259,18 +230,7 @@ class WindowAnalysisModel:
 
     def _solve_radial(self, model_inputs: np.ndarray, outputs: np.ndarray,
                       reference_indices: np.ndarray, dmu_index: int) -> float:
-        """求解指定参考集下的投入导向径向效率。
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）。
-            outputs: (s, n) 期望产出。
-            reference_indices: 参考集 DMU 列下标。
-            dmu_index: 被评价观测的列下标。
-        返回:
-            投入效率 θ。
-        副作用:
-            无；求解一个线性规划。
-        """
+        """求解指定参考集下的投入导向径向效率。"""
         reference_inputs = model_inputs[:, reference_indices]
         reference_outputs = outputs[:, reference_indices]
         n_inputs = model_inputs.shape[0]
@@ -306,99 +266,65 @@ class WindowAnalysisModel:
         return float(solution.x[theta_column])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="窗口分析 Window Analysis（投入导向径向）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python window_analysis.py --demo\n"
+            "  python window_analysis.py --demo --window 2 --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--window", type=int, default=None,
+                                 help="窗口宽度（期数）；缺省用 WINDOW_WIDTH")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    window_width: int
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = WindowAnalysisModel(
-                window_width=prepared_run.window_width,
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="窗口分析 Window Analysis（投入导向径向）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python window_analysis.py --demo\n"
-                "  python window_analysis.py --demo --window 2 --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--window", type=int, default=None,
-                                     help="窗口宽度（期数）；缺省用 WINDOW_WIDTH")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         window_width = (
-            arguments.window if arguments.window is not None else WINDOW_WIDTH
+            args.window if args.window is not None else WINDOW_WIDTH
         )
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = WindowAnalysisModel(
             window_width=window_width,
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

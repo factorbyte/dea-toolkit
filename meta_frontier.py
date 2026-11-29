@@ -13,35 +13,7 @@
          Y_ref·λ ≥ y_o
          λ ≥ 0（VRS 加 Σλ = 1）
 非期望产出按投入方向并入投入块（越少越好）。
-
-结构：
-  - 顶部【用户配置区】：数据路径、分组列与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - MetaFrontierModel  组前沿/共同前沿求解；
-  - MetaFrontierResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python meta_frontier.py                    # 使用文件顶部配置区
-  python meta_frontier.py --demo             # 内置 4 城市 × 3 年示例
-  python meta_frontier.py 数据.xlsx --group-column 区域 --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-GROUP_COLUMN = "区域"        # 分组列（如东/中/西部）
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -64,6 +36,20 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+GROUP_COLUMN = "区域"        # 分组列（如东/中/西部）
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -169,15 +155,10 @@ class MetaFrontierResult:
 
 
 class MetaFrontierModel:
-    """共同前沿求解器（投入导向径向）。
-
-    参数:
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定效率为 1 的容差
-    """
+    """共同前沿求解器（投入导向径向）。"""
 
     def __init__(self, returns_to_scale: str = "crs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         returns_to_scale = returns_to_scale.lower()
         if returns_to_scale not in ("crs", "vrs"):
             raise ValueError("returns_to_scale 只能取 'crs' 或 'vrs'")
@@ -191,15 +172,6 @@ class MetaFrontierModel:
 
         处理逻辑：对每个 DMU 分别以本组 DMU 与全部 DMU 为参考集求投入导向
         径向效率 → 计算 TGR = 共同前沿效率 / 组前沿效率 → 排名。
-
-        参数:
-            data: 已完成 IO 校验且每个 DMU 都有非空分组的 DEAData。
-
-        返回:
-            MetaFrontierResult。
-
-        副作用:
-            无；每个 DMU 求解 2 个线性规划。
         """
         if any(not group for group in data.groups):
             raise ValueError("共同前沿需要每个 DMU 都有非空分组（GROUP_COLUMN）")
@@ -247,18 +219,7 @@ class MetaFrontierModel:
 
     def _solve_radial(self, model_inputs: np.ndarray, outputs: np.ndarray,
                       reference_indices: np.ndarray, dmu_index: int) -> float:
-        """求解第 dmu_index 个 DMU 的投入导向径向效率。
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）。
-            outputs: (s, n) 期望产出。
-            reference_indices: 参考集 DMU 列下标。
-            dmu_index: 被评价 DMU 的列下标。
-        返回:
-            投入效率 θ。
-        副作用:
-            无；求解一个线性规划。
-        """
+        """求解第 dmu_index 个 DMU 的投入导向径向效率。"""
         reference_inputs = model_inputs[:, reference_indices]
         reference_outputs = outputs[:, reference_indices]
         n_inputs = model_inputs.shape[0]
@@ -295,91 +256,59 @@ class MetaFrontierModel:
         return float(solution.x[theta_column])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="共同前沿 Meta-frontier（投入导向径向）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python meta_frontier.py --demo\n"
+            "  python meta_frontier.py data.xlsx --group-column 区域 --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = MetaFrontierModel(
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="共同前沿 Meta-frontier（投入导向径向）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python meta_frontier.py --demo\n"
-                "  python meta_frontier.py data.xlsx --group-column 区域 --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = MetaFrontierModel(
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

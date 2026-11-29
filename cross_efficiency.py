@@ -19,40 +19,7 @@
      交叉效率均值对每一列 k 在所有评价者（含自评）上取平均。
 
 非期望产出按“投入方向”并入投入块（越少越好）。CCR 为 CRS 乘数型。
-
-结构：
-  - 顶部【用户配置区】：数据路径、二级目标与指标变量；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - CrossEfficiencyModel  交叉效率求解；
-  - CrossEfficiencyResult 结果、控制台报表与 CSV/矩阵导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python cross_efficiency.py                    # 使用文件顶部配置区
-  python cross_efficiency.py --demo             # 内置 4 城市 × 3 年示例
-  python cross_efficiency.py 数据.xlsx --objective benevolent
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-SECONDARY_OBJECTIVE = "aggressive"  # "aggressive"=进取型，"benevolent"=仁慈型
-RESULT_FILE = None                  # 交叉效率均值 CSV；None 表示不导出
-MATRIX_FILE = None                  # 完整交叉效率矩阵 CSV（长表）；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -75,6 +42,25 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+SECONDARY_OBJECTIVE = "aggressive"  # "aggressive"=进取型，"benevolent"=仁慈型
+RESULT_FILE = None                  # 交叉效率均值 CSV；None 表示不导出
+MATRIX_FILE = None                  # 完整交叉效率矩阵 CSV（长表）；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -204,15 +190,10 @@ class CrossEfficiencyResult:
 
 
 class CrossEfficiencyModel:
-    """交叉效率 DEA 求解器（CCR 乘数型 + Doyle-Green 二级目标）。
-
-    参数:
-        secondary_objective: "aggressive" 或 "benevolent"
-        efficiency_tolerance: 判定自评有效的容差
-    """
+    """交叉效率 DEA 求解器（CCR 乘数型 + Doyle-Green 二级目标）。"""
 
     def __init__(self, secondary_objective: str = "aggressive",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         secondary_objective = secondary_objective.lower()
         if secondary_objective not in ("aggressive", "benevolent"):
             raise ValueError("secondary_objective 只能取 'aggressive' 或 'benevolent'")
@@ -226,15 +207,6 @@ class CrossEfficiencyModel:
 
         处理逻辑：逐个 DMU 求 CCR 自评效率 → 解 Doyle-Green 二级目标得到权重 →
         计算交叉效率矩阵与每列均值。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData。
-
-        返回:
-            CrossEfficiencyResult，包含自评效率、矩阵、均值、排名与提示。
-
-        副作用:
-            无；每个 DMU 需要求解 2 个线性规划。
         """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
@@ -297,17 +269,6 @@ class CrossEfficiencyModel:
             s.t. Σ_i v_i x_id = 1
                  Σ_r u_r y_rj - Σ_i v_i x_ij ≤ 0（所有 DMU）
                  u, v ≥ 0
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）。
-            desirable_outputs: (s, n) 期望产出。
-            dmu_index: 被评价 DMU 的列下标。
-
-        返回:
-            CCR 自评效率（≤ 1）。
-
-        副作用:
-            无；求解一个线性规划。
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -344,18 +305,6 @@ class CrossEfficiencyModel:
                  Σ_r u_r y_rd - E_dd·Σ_i v_i x_id = 0
                  Σ_r u_r y_rj - Σ_i v_i x_ij ≤ 0（j≠d）
                  u, v ≥ 0
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）。
-            desirable_outputs: (s, n) 期望产出。
-            dmu_index: 被评价 DMU 的列下标。
-            self_efficiency: 已固定的 CCR 自评效率。
-
-        返回:
-            (input_weights, output_weights)，长度分别为 m 与 s。
-
-        副作用:
-            无；求解一个线性规划。
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -394,103 +343,69 @@ class CrossEfficiencyModel:
         return input_weights, output_weights
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="交叉效率 DEA（CCR 乘数型 + Doyle-Green 二级目标）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python cross_efficiency.py\n"
+            "  python cross_efficiency.py --demo --objective benevolent\n"
+            "  python cross_efficiency.py data.xlsx --matrix-file 矩阵.csv\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--objective", choices=("aggressive", "benevolent"),
+                                 default=None,
+                                 help="二级目标: aggressive=进取型, benevolent=仁慈型；"
+                                      "缺省用 SECONDARY_OBJECTIVE")
+    argument_parser.add_argument("--matrix-file", metavar="文件", default=None,
+                                 help="完整交叉效率矩阵 CSV（长表）；缺省用 MATRIX_FILE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定自评有效的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    secondary_objective: str
-    efficiency_tolerance: float
-    result_file: str | None
-    matrix_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 DEA 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = CrossEfficiencyModel(
-                secondary_objective=prepared_run.secondary_objective,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        try:
-            if prepared_run.result_file:
-                result.write_csv(prepared_run.result_file)
-                print(f"\n结果已写入: {prepared_run.result_file}")
-            if prepared_run.matrix_file:
-                result.write_matrix_csv(prepared_run.matrix_file)
-                print(f"交叉效率矩阵已写入: {prepared_run.matrix_file}")
-        except OSError as exc:
-            print(f"错误: 无法写入结果文件: {exc}", file=sys.stderr)
-            return 1
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="交叉效率 DEA（CCR 乘数型 + Doyle-Green 二级目标）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python cross_efficiency.py\n"
-                "  python cross_efficiency.py --demo --objective benevolent\n"
-                "  python cross_efficiency.py data.xlsx --matrix-file 矩阵.csv\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--objective", choices=("aggressive", "benevolent"),
-                                     default=None,
-                                     help="二级目标: aggressive=进取型, benevolent=仁慈型；"
-                                          "缺省用 SECONDARY_OBJECTIVE")
-        argument_parser.add_argument("--matrix-file", metavar="文件", default=None,
-                                     help="完整交叉效率矩阵 CSV（长表）；缺省用 MATRIX_FILE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定自评有效的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         secondary_objective = (
-            arguments.objective if arguments.objective is not None
+            args.objective if args.objective is not None
             else SECONDARY_OBJECTIVE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
         matrix_file = (
-            arguments.matrix_file if arguments.matrix_file is not None else MATRIX_FILE
+            args.matrix_file if args.matrix_file is not None else MATRIX_FILE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = CrossEfficiencyModel(
             secondary_objective=secondary_objective,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            matrix_file=matrix_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    try:
+        if prepared.result_file:
+            result.write_csv(prepared.result_file)
+            print(f"\n结果已写入: {prepared.result_file}")
+        if matrix_file:
+            result.write_matrix_csv(matrix_file)
+            print(f"交叉效率矩阵已写入: {matrix_file}")
+    except OSError as exc:
+        print(f"错误: 无法写入结果文件: {exc}", file=sys.stderr)
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

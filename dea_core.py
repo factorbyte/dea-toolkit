@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 """DEA 公共核心：数据读取与校验、报表与 CSV 辅助、线性规划求解、命令行数据参数。
 
-各模型脚本（super_sbm.py、radial_models.py 等）保留自己的顶部【用户配置区】、
+各模型脚本（super_sbm.py、radial_models.py 等）保留自己的【用户配置区】、
 模型类与结果类，只共享本模块中的数据与通用工具。
 """
 
@@ -84,7 +84,7 @@ class DEAData:
                  good_carry_over_matrix: ArrayLike | None = None,
                  bad_carry_over_matrix: ArrayLike | None = None,
                  intermediate_matrix: ArrayLike | None = None,
-                 environment_matrix: ArrayLike | None = None) -> None:
+                 environment_matrix: ArrayLike | None = None):
         """构造并校验数据；所有指标须为正数，carry-over/环境变量允许非正。
 
         参数:
@@ -756,7 +756,7 @@ def solve_linear_program(objective_coefficients: ArrayLike, *,
 
 @dataclass(frozen=True)
 class DataSettings:
-    """数据读取的缺省设置，来自各脚本顶部【用户配置区】。"""
+    """数据读取的缺省设置，来自各脚本的【用户配置区】。"""
 
     data_file: str
     excel_sheet: int | str | None
@@ -839,7 +839,7 @@ class DataCommandLine:
         argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
 
     def prepare(self, arguments: argparse.Namespace) -> PreparedData:
-        """合并命令行参数与顶部配置区，读取并校验数据。
+        """合并命令行参数与配置区，读取并校验数据。
 
         参数:
             arguments: argparse 解析结果（须含 add_arguments 注册的字段）
@@ -860,7 +860,7 @@ class DataCommandLine:
 
         data_file = arguments.data_file or self.settings.data_file
         if not data_file:
-            raise ValueError("未设置数据文件：请修改文件顶部的 DATA_FILE，或使用 --demo")
+            raise ValueError("未设置数据文件：请修改文件中的 DATA_FILE，或使用 --demo")
         data_file = self._locate_data_file(data_file)
         sheet_selector = (
             arguments.sheet if arguments.sheet is not None else self.settings.excel_sheet
@@ -944,6 +944,6 @@ class DataCommandLine:
         if not os.path.exists(data_file):
             raise ValueError(
                 f"数据文件不存在: {data_file}\n"
-                "请修改文件顶部的 DATA_FILE 配置，或先用 --demo 查看内置示例"
+                "请修改文件中的 DATA_FILE 配置，或先用 --demo 查看内置示例"
             )
         return data_file

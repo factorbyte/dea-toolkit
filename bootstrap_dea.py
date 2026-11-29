@@ -15,43 +15,7 @@
   - 默认自动带宽采用 Silverman 经验规则，也可手动指定；h=0 表示不平滑；
   - 非期望产出按“投入方向”并入投入块（越少越好）；
   - 这是同质 bootstrap，不处理环境变量或异质前沿；校正得分可能超过 1。
-
-结构：
-  - 顶部【用户配置区】：数据路径、B、置信水平、随机种子与带宽；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - BootstrapDEAModel  平滑重抽样与统计量；
-  - BootstrapDEAResult 结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python bootstrap_dea.py                    # 使用文件顶部配置区
-  python bootstrap_dea.py --demo             # 内置 4 城市 × 3 年示例
-  python bootstrap_dea.py 数据.xlsx --repetitions 1000 --seed 42
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
-BOOTSTRAP_REPETITIONS = 200  # bootstrap 重复次数 B（正式分析建议 1000+）
-CONFIDENCE_LEVEL = 0.95      # 置信区间水平
-RANDOM_SEED = 2026           # 随机种子；None 表示不固定
-SMOOTHING_BANDWIDTH = None   # None=Silverman 自动带宽；0=不平滑；正数=手动带宽
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -74,6 +38,28 @@ from dea_core import (
     write_csv_records,
 )
 from radial_models import RadialModel
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
+BOOTSTRAP_REPETITIONS = 200  # bootstrap 重复次数 B（正式分析建议 1000+）
+CONFIDENCE_LEVEL = 0.95      # 置信区间水平
+RANDOM_SEED = 2026           # 随机种子；None 表示不固定
+SMOOTHING_BANDWIDTH = None   # None=Silverman 自动带宽；0=不平滑；正数=手动带宽
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -219,21 +205,10 @@ class BootstrapDEAResult:
 
 
 class BootstrapDEAModel:
-    """Simar-Wilson 同质平滑 bootstrap。
+    """Simar-Wilson 同质平滑 bootstrap。"""
 
-    参数:
-        settings: 模型设置；None 时使用默认的 BootstrapSettings。
-    """
-
-    def __init__(self, settings: BootstrapSettings | None = None) -> None:
-        """校验并保存 bootstrap 设置。
-
-        参数:
-            settings: 模型设置；None 时使用 BootstrapSettings() 的默认值。
-
-        副作用:
-            无；仅校验参数。
-        """
+    def __init__(self, settings: BootstrapSettings | None = None):
+        """校验并保存 bootstrap 设置。"""
         settings = settings if settings is not None else BootstrapSettings()
         returns_to_scale = settings.returns_to_scale.lower()
         if returns_to_scale not in ("crs", "vrs"):
@@ -260,15 +235,6 @@ class BootstrapDEAModel:
 
         处理逻辑：输入导向径向 DEA 求原始得分 → 平滑重抽样并生成伪样本重估 →
         汇总偏差、偏差校正得分与百分位区间。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData。
-
-        返回:
-            BootstrapDEAResult，包含原始/校正得分、偏差、标准误与置信区间。
-
-        副作用:
-            无；共求解 (B+1)×n 个线性规划，不修改输入数据。
         """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
@@ -284,14 +250,7 @@ class BootstrapDEAModel:
         )
 
     def _build_radial_model(self) -> RadialModel:
-        """构造输入导向标准径向 DEA 模型。
-
-        返回:
-            使用当前 RTS 与容差的 RadialModel。
-
-        副作用:
-            无。
-        """
+        """构造输入导向标准径向 DEA 模型。"""
         return RadialModel(
             orientation="input",
             returns_to_scale=self.returns_to_scale,
@@ -306,18 +265,6 @@ class BootstrapDEAModel:
 
         处理逻辑：每次重复重抽样原始效率 → 平滑、双边反射与方差校正 →
         生成伪数据 → 在伪样本上重估 DEA。
-
-        参数:
-            data: 原始数据，提供指标矩阵与 DMU 名称。
-            original_scores: 原始输入导向径向效率。
-            radial_model: 已构造的径向 DEA 模型。
-            bandwidth: 平滑带宽（0 表示不平滑）。
-
-        返回:
-            (B, n) bootstrap 效率矩阵。
-
-        副作用:
-            无；每次重复求解 n 个线性规划。
         """
         n_dmus = len(original_scores)
         rng = np.random.default_rng(self.random_seed)
@@ -357,20 +304,7 @@ class BootstrapDEAModel:
     def _summarize_bootstrap(self, data: DEAData, original_scores: np.ndarray,
                              bootstrap_scores: np.ndarray,
                              bandwidth: float) -> BootstrapDEAResult:
-        """汇总 bootstrap 偏差、校正得分与置信区间。
-
-        参数:
-            data: 原始数据，提供 DMU 名称。
-            original_scores: 原始效率。
-            bootstrap_scores: (B, n) bootstrap 效率矩阵。
-            bandwidth: 实际使用的平滑带宽。
-
-        返回:
-            BootstrapDEAResult。
-
-        副作用:
-            无。
-        """
+        """汇总 bootstrap 偏差、校正得分与置信区间。"""
         n_dmus = len(original_scores)
         bootstrap_means = np.mean(bootstrap_scores, axis=0)
         biases = bootstrap_means - original_scores
@@ -416,15 +350,6 @@ class BootstrapDEAModel:
 
         处理逻辑：用户给定则使用；否则按 Silverman 规则由样本标准差、
         四分位距与样本量计算。
-
-        参数:
-            scores: 原始效率得分。
-
-        返回:
-            平滑带宽 h。
-
-        副作用:
-            无。
         """
         if self.smoothing_bandwidth is not None:
             return float(self.smoothing_bandwidth)
@@ -439,126 +364,86 @@ class BootstrapDEAModel:
         return 0.9 * scale * len(scores) ** (-0.2)
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="Simar-Wilson Bootstrap DEA（输入导向径向，平滑重抽样）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python bootstrap_dea.py\n"
+            "  python bootstrap_dea.py --demo --repetitions 50\n"
+            "  python bootstrap_dea.py data.xlsx --repetitions 1000 --seed 42\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--repetitions", type=int, default=None,
+                                 help="bootstrap 重复次数；缺省用 BOOTSTRAP_REPETITIONS")
+    argument_parser.add_argument("--confidence", type=float, default=None,
+                                 help="置信区间水平；缺省用 CONFIDENCE_LEVEL")
+    argument_parser.add_argument("--seed", type=int, default=None,
+                                 help="随机种子；缺省用 RANDOM_SEED")
+    argument_parser.add_argument("--bandwidth", type=float, default=None,
+                                 help="平滑带宽；缺省用 SMOOTHING_BANDWIDTH（None=自动，0=不平滑）")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定 θ = 1 的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    returns_to_scale: str
-    repetitions: int
-    confidence_level: float
-    random_seed: int | None
-    smoothing_bandwidth: float | None
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 Bootstrap 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = BootstrapDEAModel(
-                BootstrapSettings(
-                    returns_to_scale=prepared_run.returns_to_scale,
-                    repetitions=prepared_run.repetitions,
-                    confidence_level=prepared_run.confidence_level,
-                    random_seed=prepared_run.random_seed,
-                    smoothing_bandwidth=prepared_run.smoothing_bandwidth,
-                    efficiency_tolerance=prepared_run.efficiency_tolerance,
-                )
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="Simar-Wilson Bootstrap DEA（输入导向径向，平滑重抽样）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python bootstrap_dea.py\n"
-                "  python bootstrap_dea.py --demo --repetitions 50\n"
-                "  python bootstrap_dea.py data.xlsx --repetitions 1000 --seed 42\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--repetitions", type=int, default=None,
-                                     help="bootstrap 重复次数；缺省用 BOOTSTRAP_REPETITIONS")
-        argument_parser.add_argument("--confidence", type=float, default=None,
-                                     help="置信区间水平；缺省用 CONFIDENCE_LEVEL")
-        argument_parser.add_argument("--seed", type=int, default=None,
-                                     help="随机种子；缺省用 RANDOM_SEED")
-        argument_parser.add_argument("--bandwidth", type=float, default=None,
-                                     help="平滑带宽；缺省用 SMOOTHING_BANDWIDTH（None=自动，0=不平滑）")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定 θ = 1 的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         repetitions = (
-            arguments.repetitions if arguments.repetitions is not None
+            args.repetitions if args.repetitions is not None
             else BOOTSTRAP_REPETITIONS
         )
         confidence_level = (
-            arguments.confidence if arguments.confidence is not None else CONFIDENCE_LEVEL
+            args.confidence if args.confidence is not None else CONFIDENCE_LEVEL
         )
-        random_seed = arguments.seed if arguments.seed is not None else RANDOM_SEED
+        random_seed = args.seed if args.seed is not None else RANDOM_SEED
         smoothing_bandwidth = (
-            arguments.bandwidth if arguments.bandwidth is not None
+            args.bandwidth if args.bandwidth is not None
             else SMOOTHING_BANDWIDTH
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
-            returns_to_scale=returns_to_scale,
-            repetitions=repetitions,
-            confidence_level=confidence_level,
-            random_seed=random_seed,
-            smoothing_bandwidth=smoothing_bandwidth,
-            efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
+        model = BootstrapDEAModel(
+            BootstrapSettings(
+                returns_to_scale=returns_to_scale,
+                repetitions=repetitions,
+                confidence_level=confidence_level,
+                random_seed=random_seed,
+                smoothing_bandwidth=smoothing_bandwidth,
+                efficiency_tolerance=efficiency_tolerance,
+            )
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

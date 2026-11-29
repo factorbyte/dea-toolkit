@@ -13,41 +13,7 @@
 得分统一为“越大越好”：投入导向用 θ；产出导向用 1/φ（CSV 同时保留原始 φ）。
 标准得分 ≤ 1；超效率得分 ≥ 1。VRS 径向超效率可能不可行，此时超效率列留空、
 最终得分按 1.0 处理并给出提示。
-
-结构：
-  - 顶部【用户配置区】：数据路径、导向、规模报酬与指标变量；
-  - dea_core.py              数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - RadialModel              CCR/BCC 两阶段求解；
-  - RadialResult             结果、控制台报表与 CSV 导出；
-  - CommandLineApplication   命令行应用入口。
-
-用法：
-  python radial_models.py                   # 使用文件顶部配置区
-  python radial_models.py --demo            # 内置 4 城市 × 3 年示例
-  python radial_models.py 数据.xlsx --orientation output --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-ORIENTATION = "input"        # "input"=投入导向，"output"=产出导向
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
-SCORE_MODE = "super"         # "super"=超效率（有效单元可 >1），"standard"=得分最大为 1
-RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -71,6 +37,26 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+ORIENTATION = "input"        # "input"=投入导向，"output"=产出导向
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
+SCORE_MODE = "super"         # "super"=超效率（有效单元可 >1），"standard"=得分最大为 1
+RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -105,11 +91,7 @@ class RadialResult:
     notes: list[str] = field(default_factory=list)
 
     def to_records(self) -> list[dict[str, object]]:
-        """把每个 DMU 展开成一条可直接写 CSV 的记录。
-
-        返回:
-            list[dict]，含得分、排名、原始径向值与超效率可行性标记
-        """
+        """把每个 DMU 展开成一条可直接写 CSV 的记录。"""
         records = []
         for dmu_index, dmu_name in enumerate(self.dmu_names):
             super_score = self.super_efficiency_scores[dmu_index]
@@ -132,25 +114,12 @@ class RadialResult:
         return records
 
     def write_csv(self, path: str) -> None:
-        """写出 UTF-8-BOM 编码的结果 CSV。
-
-        参数:
-            path: 输出文件路径
-        副作用:
-            创建或覆盖 path 指向的文件
-        """
+        """写出 UTF-8-BOM 编码的结果 CSV。"""
         write_csv_records(path, self.to_records())
 
     def render_report(self, column_names: ColumnNames,
                       source_description: str | None = None) -> str:
-        """生成控制台报表文本。
-
-        参数:
-            column_names: 报表中展示的变量名（投入/期望产出/非期望产出）
-            source_description: 数据来源描述，可为 None
-        返回:
-            多行报表字符串
-        """
+        """生成控制台报表文本。"""
         model_name = "CCR" if self.returns_to_scale == "crs" else "BCC"
         model_title = f"超效率 {model_name} 径向模型" if self.score_mode == "super" \
             else f"{model_name} 径向模型（标准）"
@@ -235,18 +204,11 @@ class RadialResult:
 
 
 class RadialModel:
-    """CCR/BCC 径向模型求解器（投入或产出导向，可选超效率）。
-
-    参数:
-        orientation: "input"（投入导向）或 "output"（产出导向）
-        returns_to_scale: "crs"（规模报酬不变）或 "vrs"（规模报酬可变）
-        score_mode: "super"（有效单元可超过 1）或 "standard"（最大为 1）
-        efficiency_tolerance: 判定 DMU 是否有效的容差
-    """
+    """CCR/BCC 径向模型求解器（投入或产出导向，可选超效率）。"""
 
     def __init__(self, orientation: str = "input", returns_to_scale: str = "crs",
                  score_mode: str = "super",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         orientation = orientation.lower()
         returns_to_scale = returns_to_scale.lower()
         score_mode = score_mode.lower()
@@ -264,13 +226,7 @@ class RadialModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> RadialResult:
-        """执行两阶段求解：标准径向模型 → 对有效 DMU 追加超效率模型。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData
-        返回:
-            RadialResult（得分、排名、原始值与提示）
-        """
+        """执行两阶段求解：标准径向模型 → 对有效 DMU 追加超效率模型。"""
         n_dmus = data.input_matrix.shape[1]
         if self.score_mode == "super" and n_dmus < 2:
             raise ValueError("超效率模式至少需要 2 个 DMU")
@@ -358,12 +314,6 @@ class RadialModel:
 
         投入导向： min θ, Xλ ≤ θx_o, Yλ ≥ y_o, Σλ = 1（仅 VRS）
         产出导向： max φ, Xλ ≤ x_o, Yλ ≥ φy_o, Σλ = 1（仅 VRS）
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            dmu_index: 被评价 DMU 的列下标
-        返回:
-            (normalized_score, radial_value)；投入导向为 (θ, θ)，产出导向为 (1/φ, φ)
         """
         n_inputs, n_dmus = model_inputs.shape
         n_outputs = desirable_outputs.shape[0]
@@ -414,13 +364,6 @@ class RadialModel:
 
         投入导向： min θ, X_{≠o}λ ≤ θx_o, Y_{≠o}λ ≥ y_o, Σλ = 1（仅 VRS）
         产出导向： max φ, X_{≠o}λ ≤ x_o, Y_{≠o}λ ≥ φy_o, Σλ = 1（仅 VRS）
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            dmu_index: 被评价 DMU 的列下标
-        返回:
-            (是否可行, 归一化超效率得分, 原始径向值, 失败信息)；不可行时前两项为
-            False/NaN，失败信息来自求解器
         """
         n_inputs, n_dmus = model_inputs.shape
         n_outputs = desirable_outputs.shape[0]
@@ -479,14 +422,7 @@ class RadialModel:
     def _build_convexity_constraint(
         self, n_variables: int, n_lambdas: int
     ) -> tuple[np.ndarray | None, np.ndarray | None]:
-        """构造 VRS 凸性约束 Σλ = 1；CRS 时返回 (None, None)。
-
-        参数:
-            n_variables: 决策变量总数
-            n_lambdas: λ 变量个数
-        返回:
-            (equality_matrix, equality_rhs)
-        """
+        """构造 VRS 凸性约束 Σλ = 1；CRS 时返回 (None, None)。"""
         if self.returns_to_scale == "crs":
             return None, None
         equality_matrix = np.zeros((1, n_variables))
@@ -494,128 +430,74 @@ class RadialModel:
         return equality_matrix, np.array([1.0])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="CCR/BCC 径向数据包络分析（投入/产出导向，可选超效率）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python radial_models.py\n"
+            "  python radial_models.py data.xlsx --orientation output "
+            "--returns-to-scale vrs --result-file 结果.csv\n"
+            "  python radial_models.py --demo --orientation input\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--orientation", "--orient",
+                                 choices=("input", "output"), default=None,
+                                 help="模型导向: input=投入导向, output=产出导向；"
+                                      "缺省用 ORIENTATION")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--score-mode", "--mode",
+                                 choices=("super", "standard"), default=None,
+                                 help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    orientation: str
-    returns_to_scale: str
-    score_mode: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 DEA 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。
-
-        参数:
-            argv: 命令行参数列表；None 表示读取 sys.argv
-        返回:
-            退出码（0 成功；1 数据/求解/写出失败）
-        副作用:
-            stdout 打印报表；stderr 打印错误；按需写出结果 CSV
-        """
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = RadialModel(
-                orientation=prepared_run.orientation,
-                returns_to_scale=prepared_run.returns_to_scale,
-                score_mode=prepared_run.score_mode,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。
-
-        返回:
-            argparse 解析器；所有缺省值由 _prepare_run 回落到顶部配置区
-        """
-        argument_parser = argparse.ArgumentParser(
-            description="CCR/BCC 径向数据包络分析（投入/产出导向，可选超效率）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python radial_models.py\n"
-                "  python radial_models.py data.xlsx --orientation output "
-                "--returns-to-scale vrs --result-file 结果.csv\n"
-                "  python radial_models.py --demo --orientation input\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--orientation", "--orient",
-                                     choices=("input", "output"), default=None,
-                                     help="模型导向: input=投入导向, output=产出导向；"
-                                          "缺省用 ORIENTATION")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--score-mode", "--mode",
-                                     choices=("super", "standard"), default=None,
-                                     help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。
-
-        参数:
-            arguments: argparse 解析结果
-        返回:
-            本次运行的全部输入与输出设置
-        """
-        orientation = arguments.orientation if arguments.orientation is not None else ORIENTATION
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
+        orientation = args.orientation if args.orientation is not None else ORIENTATION
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         score_mode = (
-            arguments.score_mode if arguments.score_mode is not None else SCORE_MODE
+            args.score_mode if args.score_mode is not None else SCORE_MODE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = RadialModel(
             orientation=orientation,
             returns_to_scale=returns_to_scale,
             score_mode=score_mode,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

@@ -16,34 +16,7 @@
 当前使用两个子技术各自独立的强度变量（未加共同投入投影约束），
 污染性投入由配置区 `POLLUTING_INPUT_COLUMNS` 指定。这是 By-production
 思想的简化实现，不是 Murty–Russell 原始模型的完整形式。
-
-结构：
-  - 顶部【用户配置区】：数据路径、污染性投入与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - ByProductionModel  两个子技术求解；
-  - ByProductionResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python by_production.py                    # 使用文件顶部配置区
-  python by_production.py --demo             # 内置 4 城市 × 3 年示例
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-POLLUTING_INPUT_COLUMNS = ["资本投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-RETURNS_TO_SCALE = "vrs"     # "crs" 或 "vrs"
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -66,6 +39,20 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+POLLUTING_INPUT_COLUMNS = ["资本投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+RETURNS_TO_SCALE = "vrs"     # "crs" 或 "vrs"
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -157,17 +144,11 @@ class ByProductionResult:
 
 
 class ByProductionModel:
-    """By-production DEA 求解器。
-
-    参数:
-        polluting_input_indices: 污染性投入在 INPUT_COLUMNS 中的下标
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定综合有效性的容差
-    """
+    """By-production DEA 求解器。"""
 
     def __init__(self, polluting_input_indices: Sequence[int],
                  returns_to_scale: str = "vrs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         if not polluting_input_indices:
             raise ValueError("By-production 需要至少一个污染性投入")
         returns_to_scale = returns_to_scale.lower()
@@ -272,107 +253,74 @@ class ByProductionModel:
         return equality, np.array([1.0])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="By-production DEA（运营效率 + 环境效率）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python by_production.py --demo\n"
+            "  python by_production.py data.xlsx --polluting-input-columns 资本投入\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--polluting-input-columns", nargs="+",
+                                 metavar="列名", default=None,
+                                 help="污染性投入列；缺省用 POLLUTING_INPUT_COLUMNS")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    polluting_input_indices: list[int]
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = ByProductionModel(
-                prepared_run.polluting_input_indices,
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="By-production DEA（运营效率 + 环境效率）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python by_production.py --demo\n"
-                "  python by_production.py data.xlsx --polluting-input-columns 资本投入\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--polluting-input-columns", nargs="+",
-                                     metavar="列名", default=None,
-                                     help="污染性投入列；缺省用 POLLUTING_INPUT_COLUMNS")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         polluting_names = (
-            arguments.polluting_input_columns
-            if arguments.polluting_input_columns is not None
+            args.polluting_input_columns
+            if args.polluting_input_columns is not None
             else POLLUTING_INPUT_COLUMNS
         )
-        input_columns = list(prepared_data.column_names.input_columns)
+        input_columns = list(prepared.column_names.input_columns)
         try:
             polluting_indices = [input_columns.index(name) for name in polluting_names]
         except ValueError as exc:
             raise ValueError(f"污染性投入列不在投入列中: {exc}") from exc
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
-            polluting_input_indices=polluting_indices,
+        polluting_input_indices = polluting_indices
+        model = ByProductionModel(
+            polluting_input_indices,
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

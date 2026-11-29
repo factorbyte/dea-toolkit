@@ -220,7 +220,7 @@ python -m pip install -r requirements.txt
 
 ## 使用
 
-1. 修改脚本顶部【用户配置区】的 `DATA_FILE`、`DMU_COLUMNS`、`INPUT_COLUMNS`、`DESIRABLE_OUTPUT_COLUMNS`、`UNDESIRABLE_OUTPUT_COLUMNS` 等，然后运行：
+1. 修改脚本【用户配置区】中的 `DATA_FILE`、`DMU_COLUMNS`、`INPUT_COLUMNS`、`DESIRABLE_OUTPUT_COLUMNS`、`UNDESIRABLE_OUTPUT_COLUMNS` 等，然后运行：
 
 ```bash
 python super_sbm.py

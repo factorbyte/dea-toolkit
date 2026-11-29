@@ -12,37 +12,7 @@
 分别加入
     v_i - U_i·v_1 ≤ 0,  L_i·v_1 - v_i ≤ 0
 以及产出侧的同类约束。当前为 CRS 乘数模型，不处理非期望产出。
-
-结构：
-  - 顶部【用户配置区】：数据路径、权重比例上下界；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - WeightRestrictedModel  求解；
-  - WeightRestrictedResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python weight_restricted_dea.py                    # 使用文件顶部配置区
-  python weight_restricted_dea.py --demo             # 内置 4 城市 × 3 年示例
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = []          # 权重约束模型当前不处理非期望产出
-
-# 权重比例保证域：每项指标对应一个 None 或 (lower, upper)，相对第一项指标。
-# 例如 [None, (0.5, 2.0)] 表示 v2/v1 ∈ [0.5, 2.0]；None 表示不限制。
-INPUT_WEIGHT_BOUNDS = [None, (0.5, 2.0)]
-OUTPUT_WEIGHT_BOUNDS = [None, (0.5, 2.0)]
-
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -65,6 +35,23 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = []          # 权重约束模型当前不处理非期望产出
+
+# 权重比例保证域：每项指标对应一个 None 或 (lower, upper)，相对第一项指标。
+# 例如 [None, (0.5, 2.0)] 表示 v2/v1 ∈ [0.5, 2.0]；None 表示不限制。
+INPUT_WEIGHT_BOUNDS = [None, (0.5, 2.0)]
+OUTPUT_WEIGHT_BOUNDS = [None, (0.5, 2.0)]
+
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -142,17 +129,11 @@ class WeightRestrictedResult:
 
 
 class WeightRestrictedModel:
-    """权重约束 CCR 求解器。
-
-    参数:
-        input_weight_bounds: 每个投入的 (lower, upper) 比例界或 None
-        output_weight_bounds: 每个产出的 (lower, upper) 比例界或 None
-        efficiency_tolerance: 判定有效性的容差
-    """
+    """权重约束 CCR 求解器。"""
 
     def __init__(self, input_weight_bounds: Sequence[tuple[float, float] | None],
                  output_weight_bounds: Sequence[tuple[float, float] | None],
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         if efficiency_tolerance <= 0:
             raise ValueError("efficiency_tolerance 必须为正数")
         self.input_weight_bounds = list(input_weight_bounds)
@@ -271,74 +252,28 @@ class WeightRestrictedModel:
             rhs.append(0.0)
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="权重约束 CCR（Assurance Region）；当前权重界在配置区设置",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python weight_restricted_dea.py --demo\n"
+            "  python weight_restricted_dea.py data.xlsx\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    input_weight_bounds: list[tuple[float, float] | None]
-    output_weight_bounds: list[tuple[float, float] | None]
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = WeightRestrictedModel(
-                prepared_run.input_weight_bounds,
-                prepared_run.output_weight_bounds,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="权重约束 CCR（Assurance Region）；当前权重界在配置文件顶部设置",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python weight_restricted_dea.py --demo\n"
-                "  python weight_restricted_dea.py data.xlsx\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
         input_bounds = [
             None if bound is None else (float(bound[0]), float(bound[1]))
@@ -348,17 +283,31 @@ class CommandLineApplication:
             None if bound is None else (float(bound[0]), float(bound[1]))
             for bound in OUTPUT_WEIGHT_BOUNDS
         ]
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
-            input_weight_bounds=input_bounds,
-            output_weight_bounds=output_bounds,
+        input_weight_bounds = input_bounds
+        output_weight_bounds = output_bounds
+        model = WeightRestrictedModel(
+            input_weight_bounds,
+            output_weight_bounds,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

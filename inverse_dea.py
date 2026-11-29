@@ -12,34 +12,7 @@
 所需投入为 α·x_o。该模型采用比例投入调整，是 Inverse DEA 的径向简化版本。
 
 当前不处理非期望产出；若数据含非期望产出列，报表会提示忽略。
-
-结构：
-  - 顶部【用户配置区】：数据路径、目标产出倍数与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - InverseDEAModel  反推模型；
-  - InverseDEAResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python inverse_dea.py                    # 使用文件顶部配置区
-  python inverse_dea.py --demo --factor 1.1
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = []          # Inverse DEA 当前不处理非期望产出
-
-TARGET_OUTPUT_FACTOR = 1.1   # 目标产出 = 原产出 × f
-RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -60,6 +33,20 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = []          # Inverse DEA 当前不处理非期望产出
+
+TARGET_OUTPUT_FACTOR = 1.1   # 目标产出 = 原产出 × f
+RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -155,15 +142,10 @@ class InverseDEAResult:
 
 
 class InverseDEAModel:
-    """Inverse DEA 求解器（比例投入）。
-
-    参数:
-        target_output_factor: 目标产出倍数 f（>0）
-        returns_to_scale: "crs" 或 "vrs"
-    """
+    """Inverse DEA 求解器（比例投入）。"""
 
     def __init__(self, target_output_factor: float = 1.1,
-                 returns_to_scale: str = "crs") -> None:
+                 returns_to_scale: str = "crs"):
         if target_output_factor <= 0:
             raise ValueError("target_output_factor 必须为正数")
         returns_to_scale = returns_to_scale.lower()
@@ -242,91 +224,59 @@ class InverseDEAModel:
         return True, float(solution.x[alpha_column])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="Inverse DEA：给定产出目标求最小比例投入；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python inverse_dea.py --demo --factor 1.1\n"
+            "  python inverse_dea.py data.xlsx --factor 1.2 --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--factor", type=float, default=None,
+                                 help="目标产出倍数；缺省用 TARGET_OUTPUT_FACTOR")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    target_output_factor: float
-    returns_to_scale: str
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = InverseDEAModel(
-                target_output_factor=prepared_run.target_output_factor,
-                returns_to_scale=prepared_run.returns_to_scale,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file, prepared_run.column_names)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="Inverse DEA：给定产出目标求最小比例投入；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python inverse_dea.py --demo --factor 1.1\n"
-                "  python inverse_dea.py data.xlsx --factor 1.2 --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--factor", type=float, default=None,
-                                     help="目标产出倍数；缺省用 TARGET_OUTPUT_FACTOR")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         target_output_factor = (
-            arguments.factor if arguments.factor is not None else TARGET_OUTPUT_FACTOR
+            args.factor if args.factor is not None else TARGET_OUTPUT_FACTOR
         )
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = InverseDEAModel(
             target_output_factor=target_output_factor,
             returns_to_scale=returns_to_scale,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file, prepared.column_names)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())
