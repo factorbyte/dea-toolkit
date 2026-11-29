@@ -222,7 +222,20 @@ class CrossEfficiencyModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> CrossEfficiencyResult:
-        """求解所有 DMU 的自评效率与交叉效率矩阵。"""
+        """求解所有 DMU 的自评效率与交叉效率矩阵。
+
+        处理逻辑：逐个 DMU 求 CCR 自评效率 → 解 Doyle-Green 二级目标得到权重 →
+        计算交叉效率矩阵与每列均值。
+
+        参数:
+            data: 已完成 IO 校验的 DEAData。
+
+        返回:
+            CrossEfficiencyResult，包含自评效率、矩阵、均值、排名与提示。
+
+        副作用:
+            无；每个 DMU 需要求解 2 个线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
             raise ValueError("交叉效率至少需要 2 个 DMU")
@@ -245,9 +258,10 @@ class CrossEfficiencyModel:
             )
             for evaluated_index in range(n_dmus):
                 denominator = float(model_inputs[:, evaluated_index] @ input_weights)
-                if denominator <= 0:
-                    cross_efficiency_matrix[dmu_index, evaluated_index] = np.nan
-                    continue
+                assert denominator > 0, (
+                    f"交叉效率分母非正：评价者 {data.dmu_names[dmu_index]}，"
+                    f"被评价 {data.dmu_names[evaluated_index]}"
+                )
                 cross_efficiency_matrix[dmu_index, evaluated_index] = float(
                     desirable_outputs[:, evaluated_index] @ output_weights
                 ) / denominator
@@ -262,8 +276,6 @@ class CrossEfficiencyModel:
         notes: list[str] = []
         if np.any(cross_efficiency_matrix > 1.0 + self.efficiency_tolerance):
             notes.append("部分交叉效率超过 1，可能存在数值误差，请检查数据与求解结果")
-        if np.any(np.isnan(cross_efficiency_matrix)):
-            notes.append("部分交叉效率分母非正，已留空")
 
         return CrossEfficiencyResult(
             dmu_names=data.dmu_names,
@@ -285,6 +297,17 @@ class CrossEfficiencyModel:
             s.t. Σ_i v_i x_id = 1
                  Σ_r u_r y_rj - Σ_i v_i x_ij ≤ 0（所有 DMU）
                  u, v ≥ 0
+
+        参数:
+            model_inputs: (m, n) 输入块（含非期望产出）。
+            desirable_outputs: (s, n) 期望产出。
+            dmu_index: 被评价 DMU 的列下标。
+
+        返回:
+            CCR 自评效率（≤ 1）。
+
+        副作用:
+            无；求解一个线性规划。
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -321,6 +344,18 @@ class CrossEfficiencyModel:
                  Σ_r u_r y_rd - E_dd·Σ_i v_i x_id = 0
                  Σ_r u_r y_rj - Σ_i v_i x_ij ≤ 0（j≠d）
                  u, v ≥ 0
+
+        参数:
+            model_inputs: (m, n) 输入块（含非期望产出）。
+            desirable_outputs: (s, n) 期望产出。
+            dmu_index: 被评价 DMU 的列下标。
+            self_efficiency: 已固定的 CCR 自评效率。
+
+        返回:
+            (input_weights, output_weights)，长度分别为 m 与 s。
+
+        副作用:
+            无；求解一个线性规划。
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]

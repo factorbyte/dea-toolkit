@@ -4,7 +4,7 @@
 
 方法（Simar & Wilson 1998，同质平滑 bootstrap）：
   1. 用输入导向径向 DEA（CRS/VRS）计算原始效率 θ_i；
-  2. 对效率分布做平滑重抽样（反射到 1 以内并做方差校正）：
+  2. 对效率分布做平滑重抽样（双边反射到 [0, 1] 内并做方差校正）：
         θ* = β + h·ε（超过 1 时反射为 2-θ*）
         θ** = β̄ + (θ* - β̄) / sqrt(1 + h²/σ²)
      其中 β 为从原始效率中有放回抽取的样本，h 为平滑带宽；
@@ -87,6 +87,18 @@ DATA_COMMAND_LINE = DataCommandLine(
     ),
     script_directory=os.path.dirname(os.path.abspath(__file__)),
 )
+
+
+@dataclass(frozen=True)
+class BootstrapSettings:
+    """Simar-Wilson bootstrap 的模型设置。"""
+
+    returns_to_scale: str = RETURNS_TO_SCALE
+    repetitions: int = BOOTSTRAP_REPETITIONS
+    confidence_level: float = CONFIDENCE_LEVEL
+    random_seed: int | None = RANDOM_SEED
+    smoothing_bandwidth: float | None = SMOOTHING_BANDWIDTH
+    efficiency_tolerance: float = EFFICIENCY_TOLERANCE
 
 
 @dataclass
@@ -210,49 +222,104 @@ class BootstrapDEAModel:
     """Simar-Wilson 同质平滑 bootstrap。
 
     参数:
-        returns_to_scale: "crs" 或 "vrs"
-        repetitions: bootstrap 重复次数 B
-        confidence_level: 置信区间水平（0, 1）
-        random_seed: 随机种子；None 表示不固定
-        smoothing_bandwidth: None=Silverman 自动带宽；0=不平滑；正数=手动带宽
-        efficiency_tolerance: 判定原始有效性的容差
+        settings: 模型设置；None 时使用默认的 BootstrapSettings。
     """
 
-    def __init__(self, returns_to_scale: str = "crs", repetitions: int = 200,
-                 confidence_level: float = 0.95, random_seed: int | None = 2026,
-                 smoothing_bandwidth: float | None = None,
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
-        returns_to_scale = returns_to_scale.lower()
+    def __init__(self, settings: BootstrapSettings | None = None) -> None:
+        """校验并保存 bootstrap 设置。
+
+        参数:
+            settings: 模型设置；None 时使用 BootstrapSettings() 的默认值。
+
+        副作用:
+            无；仅校验参数。
+        """
+        settings = settings if settings is not None else BootstrapSettings()
+        returns_to_scale = settings.returns_to_scale.lower()
         if returns_to_scale not in ("crs", "vrs"):
             raise ValueError("returns_to_scale 只能取 'crs' 或 'vrs'")
-        if not isinstance(repetitions, int) or repetitions < 1:
+        if not isinstance(settings.repetitions, int) or settings.repetitions < 1:
             raise ValueError("repetitions 必须为不小于 1 的整数")
-        if not 0 < confidence_level < 1:
+        if not 0 < settings.confidence_level < 1:
             raise ValueError("confidence_level 必须在 (0, 1) 内")
-        if smoothing_bandwidth is not None and smoothing_bandwidth < 0:
+        if (settings.smoothing_bandwidth is not None
+                and settings.smoothing_bandwidth < 0):
             raise ValueError("smoothing_bandwidth 必须为非负数或 None")
-        if efficiency_tolerance <= 0:
+        if settings.efficiency_tolerance <= 0:
             raise ValueError("efficiency_tolerance 必须为正数")
+        self.settings = settings
         self.returns_to_scale = returns_to_scale
-        self.repetitions = repetitions
-        self.confidence_level = float(confidence_level)
-        self.random_seed = random_seed
-        self.smoothing_bandwidth = smoothing_bandwidth
-        self.efficiency_tolerance = float(efficiency_tolerance)
+        self.repetitions = settings.repetitions
+        self.confidence_level = float(settings.confidence_level)
+        self.random_seed = settings.random_seed
+        self.smoothing_bandwidth = settings.smoothing_bandwidth
+        self.efficiency_tolerance = float(settings.efficiency_tolerance)
 
     def solve(self, data: DEAData) -> BootstrapDEAResult:
-        """计算原始效率、bootstrap 分布、偏差校正与置信区间。"""
+        """计算原始效率、bootstrap 分布、偏差校正与置信区间。
+
+        处理逻辑：输入导向径向 DEA 求原始得分 → 平滑重抽样并生成伪样本重估 →
+        汇总偏差、偏差校正得分与百分位区间。
+
+        参数:
+            data: 已完成 IO 校验的 DEAData。
+
+        返回:
+            BootstrapDEAResult，包含原始/校正得分、偏差、标准误与置信区间。
+
+        副作用:
+            无；共求解 (B+1)×n 个线性规划，不修改输入数据。
+        """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
             raise ValueError("Bootstrap DEA 至少需要 2 个 DMU")
-        radial_model = RadialModel(
+        radial_model = self._build_radial_model()
+        original_scores = radial_model.solve(data).standard_scores
+        bandwidth = self._resolve_bandwidth(original_scores)
+        bootstrap_scores = self._generate_bootstrap_scores(
+            data, original_scores, radial_model, bandwidth
+        )
+        return self._summarize_bootstrap(
+            data, original_scores, bootstrap_scores, bandwidth
+        )
+
+    def _build_radial_model(self) -> RadialModel:
+        """构造输入导向标准径向 DEA 模型。
+
+        返回:
+            使用当前 RTS 与容差的 RadialModel。
+
+        副作用:
+            无。
+        """
+        return RadialModel(
             orientation="input",
             returns_to_scale=self.returns_to_scale,
             score_mode="standard",
             efficiency_tolerance=self.efficiency_tolerance,
         )
-        original_scores = radial_model.solve(data).standard_scores
-        bandwidth = self._resolve_bandwidth(original_scores)
+
+    def _generate_bootstrap_scores(self, data: DEAData, original_scores: np.ndarray,
+                                   radial_model: RadialModel,
+                                   bandwidth: float) -> np.ndarray:
+        """生成 B 次平滑 bootstrap 的伪样本效率。
+
+        处理逻辑：每次重复重抽样原始效率 → 平滑、双边反射与方差校正 →
+        生成伪数据 → 在伪样本上重估 DEA。
+
+        参数:
+            data: 原始数据，提供指标矩阵与 DMU 名称。
+            original_scores: 原始输入导向径向效率。
+            radial_model: 已构造的径向 DEA 模型。
+            bandwidth: 平滑带宽（0 表示不平滑）。
+
+        返回:
+            (B, n) bootstrap 效率矩阵。
+
+        副作用:
+            无；每次重复求解 n 个线性规划。
+        """
+        n_dmus = len(original_scores)
         rng = np.random.default_rng(self.random_seed)
         variance = float(np.var(original_scores, ddof=1)) if n_dmus > 1 else 0.0
 
@@ -262,6 +329,7 @@ class BootstrapDEAModel:
             if bandwidth > 0:
                 drawn_scores = resampled_scores + bandwidth * rng.standard_normal(n_dmus)
                 drawn_scores = np.where(drawn_scores > 1.0, 2.0 - drawn_scores, drawn_scores)
+                drawn_scores = np.where(drawn_scores < 0.0, -drawn_scores, drawn_scores)
                 drawn_scores = np.clip(drawn_scores, 1e-12, 1.0)
                 correction = (
                     np.sqrt(1.0 + bandwidth ** 2 / variance) if variance > 0 else 1.0
@@ -284,7 +352,26 @@ class BootstrapDEAModel:
             bootstrap_scores[repetition] = radial_model.solve(
                 pseudo_data
             ).standard_scores
+        return bootstrap_scores
 
+    def _summarize_bootstrap(self, data: DEAData, original_scores: np.ndarray,
+                             bootstrap_scores: np.ndarray,
+                             bandwidth: float) -> BootstrapDEAResult:
+        """汇总 bootstrap 偏差、校正得分与置信区间。
+
+        参数:
+            data: 原始数据，提供 DMU 名称。
+            original_scores: 原始效率。
+            bootstrap_scores: (B, n) bootstrap 效率矩阵。
+            bandwidth: 实际使用的平滑带宽。
+
+        返回:
+            BootstrapDEAResult。
+
+        副作用:
+            无。
+        """
+        n_dmus = len(original_scores)
         bootstrap_means = np.mean(bootstrap_scores, axis=0)
         biases = bootstrap_means - original_scores
         corrected_scores = original_scores - biases
@@ -325,7 +412,20 @@ class BootstrapDEAModel:
         )
 
     def _resolve_bandwidth(self, scores: np.ndarray) -> float:
-        """解析平滑带宽；None 使用 Silverman 经验规则。"""
+        """解析平滑带宽；None 使用 Silverman 经验规则。
+
+        处理逻辑：用户给定则使用；否则按 Silverman 规则由样本标准差、
+        四分位距与样本量计算。
+
+        参数:
+            scores: 原始效率得分。
+
+        返回:
+            平滑带宽 h。
+
+        副作用:
+            无。
+        """
         if self.smoothing_bandwidth is not None:
             return float(self.smoothing_bandwidth)
         standard_deviation = float(np.std(scores, ddof=1))
@@ -366,12 +466,14 @@ class CommandLineApplication:
         try:
             prepared_run = cls._prepare_run(arguments)
             model = BootstrapDEAModel(
-                returns_to_scale=prepared_run.returns_to_scale,
-                repetitions=prepared_run.repetitions,
-                confidence_level=prepared_run.confidence_level,
-                random_seed=prepared_run.random_seed,
-                smoothing_bandwidth=prepared_run.smoothing_bandwidth,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
+                BootstrapSettings(
+                    returns_to_scale=prepared_run.returns_to_scale,
+                    repetitions=prepared_run.repetitions,
+                    confidence_level=prepared_run.confidence_level,
+                    random_seed=prepared_run.random_seed,
+                    smoothing_bandwidth=prepared_run.smoothing_bandwidth,
+                    efficiency_tolerance=prepared_run.efficiency_tolerance,
+                )
             )
             result = model.solve(prepared_run.data)
         except (ValueError, RuntimeError) as exc:

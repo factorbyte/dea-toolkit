@@ -179,6 +179,15 @@ class ContextDependentResult:
         return "\n".join(report_lines)
 
 
+@dataclass(frozen=True)
+class OutputRadialContext:
+    """输出导向径向 DEA 的参考集上下文。"""
+
+    model_inputs: np.ndarray
+    desirable_outputs: np.ndarray
+    reference_indices: np.ndarray
+
+
 class ContextDependentModel:
     """Context-dependent DEA 求解器（输出导向分层 + 吸引力/进步）。
 
@@ -203,7 +212,20 @@ class ContextDependentModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> ContextDependentResult:
-        """分层并计算每个 DMU 的吸引力与进步。"""
+        """分层并计算每个 DMU 的吸引力与进步。
+
+        处理逻辑：输出导向径向 DEA 逐层识别并剔除有效单元 → 为每个 DMU
+        记录层级 → 分别相对 l+d 与 l-d 层求解 A/P。
+
+        参数:
+            data: 已完成 IO 校验的 DEAData。
+
+        返回:
+            ContextDependentResult，包含层级、A/P、各层成员与提示。
+
+        副作用:
+            无；会为分层和每个 A/P 比较求解若干线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
             raise ValueError("Context-dependent DEA 至少需要 2 个 DMU")
@@ -231,11 +253,13 @@ class ContextDependentModel:
             worse_layer_index = layer_index + self.comparison_distance
             better_layer_index = layer_index - self.comparison_distance
             if worse_layer_index < n_layers:
-                reference_indices = np.asarray(layer_indices[worse_layer_index])
+                context = OutputRadialContext(
+                    model_inputs, desirable_outputs,
+                    np.asarray(layer_indices[worse_layer_index]),
+                )
                 for dmu_index in member_indices:
                     phi = self._solve_output_radial(
-                        model_inputs, desirable_outputs, reference_indices,
-                        dmu_index, require_success=False,
+                        context, dmu_index, require_success=False
                     )
                     if phi is None:
                         notes.append(
@@ -248,11 +272,13 @@ class ContextDependentModel:
                     else:
                         attractiveness[dmu_index] = 1.0 / phi
             if better_layer_index >= 0:
-                reference_indices = np.asarray(layer_indices[better_layer_index])
+                context = OutputRadialContext(
+                    model_inputs, desirable_outputs,
+                    np.asarray(layer_indices[better_layer_index]),
+                )
                 for dmu_index in member_indices:
                     phi = self._solve_output_radial(
-                        model_inputs, desirable_outputs, reference_indices,
-                        dmu_index, require_success=False,
+                        context, dmu_index, require_success=False
                     )
                     if phi is None:
                         notes.append(
@@ -280,21 +306,34 @@ class ContextDependentModel:
 
     def _stratify(self, model_inputs: np.ndarray,
                   desirable_outputs: np.ndarray) -> list[list[int]]:
-        """反复剔除输出导向有效单元，得到各层前沿。"""
+        """反复剔除输出导向有效单元，得到各层前沿。
+
+        处理逻辑：以剩余 DMU 为参考集计算每个 DMU 的输出导向得分 →
+        φ ≈ 1 的 DMU 组成当前层 → 从剩余集合剔除后重复。
+
+        参数:
+            model_inputs: (m, n) 输入块（含非期望产出）。
+            desirable_outputs: (s, n) 期望产出。
+
+        返回:
+            从最优层到最差层的 DMU 列下标列表。
+
+        副作用:
+            无；每轮对剩余 DMU 求解线性规划。
+        """
         remaining_indices = list(range(model_inputs.shape[1]))
         layer_indices: list[list[int]] = []
         while remaining_indices:
-            reference_indices = np.asarray(remaining_indices)
+            context = OutputRadialContext(
+                model_inputs, desirable_outputs, np.asarray(remaining_indices)
+            )
             scores = {
-                dmu_index: self._solve_output_radial(
-                    model_inputs, desirable_outputs, reference_indices, dmu_index
-                )
+                dmu_index: self._solve_output_radial(context, dmu_index)
                 for dmu_index in remaining_indices
             }
             frontier = [
                 dmu_index for dmu_index in remaining_indices
-                if scores[dmu_index] is not None
-                and scores[dmu_index] <= 1.0 + self.efficiency_tolerance
+                if scores[dmu_index] <= 1.0 + self.efficiency_tolerance
             ]
             if not frontier:
                 raise RuntimeError("分层失败：剩余 DMU 中没有输出导向有效单元")
@@ -306,33 +345,36 @@ class ContextDependentModel:
             ]
         return layer_indices
 
-    def _solve_output_radial(self, model_inputs: np.ndarray,
-                             desirable_outputs: np.ndarray,
-                             reference_indices: np.ndarray, dmu_index: int,
+    def _solve_output_radial(self, context: OutputRadialContext,
+                             dmu_index: int,
                              require_success: bool = True) -> float | None:
-        """求解输出导向径向 DEA：参考集为 reference_indices 中的 DMU。
+        """求解输出导向径向 DEA：参考集为 context.reference_indices 中的 DMU。
 
             max φ
             s.t. X_ref·λ ≤ x_o,  Y_ref·λ ≥ φ·y_o,  λ ≥ 0（VRS 加 Σλ = 1）
+
         参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            reference_indices: 参考集 DMU 列下标
-            dmu_index: 被评价 DMU 的列下标
-            require_success: 为 False 时，不可行返回 None
+            context: 参考集上下文（输入块、期望产出、参考 DMU 下标）。
+            dmu_index: 被评价 DMU 的列下标。
+            require_success: True 时求解失败由 solve_linear_program 抛错；
+                False 时失败返回 None。
+
         返回:
-            φ；不可行且 require_success=False 时返回 None
+            φ；require_success=False 且不可行时返回 None。
+
+        副作用:
+            无；仅调用线性规划求解器。
         """
-        reference_inputs = model_inputs[:, reference_indices]
-        reference_outputs = desirable_outputs[:, reference_indices]
-        n_model_inputs = model_inputs.shape[0]
-        n_desirable_outputs = desirable_outputs.shape[0]
-        n_reference_dmus = reference_indices.size
+        reference_inputs = context.model_inputs[:, context.reference_indices]
+        reference_outputs = context.desirable_outputs[:, context.reference_indices]
+        n_model_inputs = context.model_inputs.shape[0]
+        n_desirable_outputs = context.desirable_outputs.shape[0]
+        n_reference_dmus = context.reference_indices.size
         n_variables = n_reference_dmus + 1
         phi_column = n_reference_dmus
 
-        dmu_inputs = model_inputs[:, dmu_index]
-        dmu_outputs = desirable_outputs[:, dmu_index]
+        dmu_inputs = context.model_inputs[:, dmu_index]
+        dmu_outputs = context.desirable_outputs[:, dmu_index]
 
         objective_coefficients = np.zeros(n_variables)
         objective_coefficients[phi_column] = -1.0
@@ -362,11 +404,6 @@ class ContextDependentModel:
             require_success=require_success,
         )
         if not solution.success:
-            if require_success:
-                raise RuntimeError(
-                    f"输出导向径向求解失败（第 {dmu_index + 1} 个 DMU）: "
-                    f"{solution.message}"
-                )
             return None
         return float(solution.x[phi_column])
 
