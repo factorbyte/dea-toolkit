@@ -42,16 +42,39 @@
 - 报告 β（0 为有效，越大越无效）与投影松弛，排名按 β 升序；DDF 不提供 0-1 得分
 - 非期望产出按投入方向并入投入块，β 同时缩减非期望产出
 
+### `cross_efficiency.py`：交叉效率
+
+- CCR 乘数型自评效率 + Doyle-Green 二级目标（`aggressive` 进取型 / `benevolent` 仁慈型）
+- 输出完整的交叉效率矩阵、每列均值（含自评）与排名
+- 可分别导出交叉效率均值 CSV 与矩阵长表 CSV
+
+### `context_dependent_dea.py`：Context-dependent DEA
+
+- 输出导向径向 DEA 逐层剔除有效单元，得到第 1 层、第 2 层……
+- 吸引力 A：相对更差层（l+d）；进步 P：相对更好层（l-d）；`COMPARISON_DISTANCE` 可设层间距
+- 规模报酬：`crs`（Seiford-Zhu 原始设定）/ `vrs`
+- 边界层或不可行时 A/P 留空
+
+### `bootstrap_dea.py`：Simar-Wilson Bootstrap DEA
+
+- 输入导向径向 DEA 的同质平滑 bootstrap（反射、方差校正、伪数据重估）
+- 输出原始得分、bootstrap 偏差、偏差校正得分、标准误与百分位置信区间
+- `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH` 可配置
+- 默认带宽使用 Silverman 经验规则；不处理环境变量或异质前沿
+
 ## 项目结构
 
 ```
 dea-toolkit/
-├── dea_core.py              # 公共核心：数据读取/校验、报表/CSV、线性规划、命令行数据参数
-├── super_sbm.py             # 标准 / 超效率 / 加权 SBM（标准模式即 ERM）
-├── radial_models.py         # CCR / BCC 径向模型
-├── additive_models.py       # Additive / RAM
-├── directional_distance.py  # 方向距离函数（DDF）
-├── sample_data.csv          # 4 城市 × 3 年面板示例
+├── dea_core.py               # 公共核心：数据读取/校验、报表/CSV、线性规划、命令行数据参数
+├── super_sbm.py              # 标准 / 超效率 / 加权 SBM（标准模式即 ERM）
+├── radial_models.py          # CCR / BCC 径向模型
+├── additive_models.py        # Additive / RAM
+├── directional_distance.py   # 方向距离函数（DDF）
+├── cross_efficiency.py       # 交叉效率（Doyle-Green 二级目标）
+├── context_dependent_dea.py  # Context-dependent DEA（分层、吸引力/进步）
+├── bootstrap_dea.py          # Simar-Wilson Bootstrap DEA
+├── sample_data.csv           # 4 城市 × 3 年面板示例
 ├── requirements.txt
 └── tests/
     ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
@@ -61,7 +84,10 @@ dea-toolkit/
     ├── test_radial_models.py
     ├── test_weighted_sbm.py
     ├── test_additive_models.py
-    └── test_directional_distance.py
+    ├── test_directional_distance.py
+    ├── test_cross_efficiency.py
+    ├── test_context_dependent_dea.py
+    └── test_bootstrap_dea.py
 ```
 
 ## 安装
@@ -83,9 +109,12 @@ python super_sbm.py
 python radial_models.py
 python additive_models.py
 python directional_distance.py
+python cross_efficiency.py
+python context_dependent_dea.py
+python bootstrap_dea.py
 ```
 
-径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`。
+径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`。
 
 2. 运行内置示例：
 
@@ -94,6 +123,9 @@ python super_sbm.py --demo
 python radial_models.py --demo --orientation output --returns-to-scale vrs
 python additive_models.py --demo --model ram
 python directional_distance.py --demo --direction proportional
+python cross_efficiency.py --demo --objective benevolent
+python context_dependent_dea.py --demo --distance 2
+python bootstrap_dea.py --demo --repetitions 50
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -156,7 +188,15 @@ python super_sbm.py sample_data.csv \
   --result-file weighted_sbm_results.csv
 ```
 
-四个脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+阶段三脚本的快速示例（内置演示数据）：
+
+```bash
+python cross_efficiency.py --demo --objective benevolent --matrix-file cross_matrix.csv
+python context_dependent_dea.py --demo --distance 2 --returns-to-scale crs
+python bootstrap_dea.py --demo --repetitions 50 --seed 42 --confidence 0.95
+```
+
+所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -164,7 +204,7 @@ python super_sbm.py sample_data.csv \
 python -m unittest discover -s tests -v
 ```
 
-`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 81 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 
@@ -186,6 +226,9 @@ python -m unittest discover -s tests -v
 - 非导向标准 SBM 与增强 Russell 测度（ERM）公式相同，`super_sbm.py --score-mode standard` 即 ERM；加权 SBM 是本项目对 SBM 的权重扩展。
 - Additive 的目标值是松弛和（0 为有效，单位依赖），不提供 0-1 得分；RAM 是加性模型的极差加权版本，默认且要求 VRS。
 - DDF 报告 β（0 为有效）；比例方向对指标尺度不变，单位方向要求指标单位可比。
+- 交叉效率使用 CCR（CRS）乘数型；交叉效率均值对每一列在所有评价者（含自评）上取平均，进取/仁慈二级目标用于在自评效率相同时确定权重。
+- Context-dependent DEA 使用输出导向分层；吸引力 A 相对更差层，进步 P 相对更好层，边界层或不可行时留空。
+- Bootstrap 为同质平滑 bootstrap，不处理环境变量或异质前沿；默认带宽为 Silverman 经验规则，正式分析建议 B ≥ 1000，偏差校正得分可能超过 1。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -197,7 +240,9 @@ python -m unittest discover -s tests -v
 | 已完成 | CCR、BCC 径向模型 | `radial_models.py` | 已实现 |
 | 已完成 | Additive、RAM | `additive_models.py` | 已实现 |
 | 已完成 | 方向距离函数（DDF） | `directional_distance.py` | 已实现 |
-| 阶段 3 | 交叉效率、Context-dependent、Bootstrap | 各自脚本 | 计划中 |
+| 已完成 | 交叉效率 | `cross_efficiency.py` | 已实现 |
+| 已完成 | Context-dependent DEA | `context_dependent_dea.py` | 已实现 |
+| 已完成 | Simar-Wilson Bootstrap DEA | `bootstrap_dea.py` | 已实现 |
 | 阶段 4 | 严格非期望产出 SBM、Malmquist/ML、共同前沿、弱可处置 DDF | `undesirable_sbm.py` 等 | 计划中 |
 | 阶段 5 | 窗口分析、动态 SBM、全局 Malmquist | `window_analysis.py` 等 | 计划中 |
 | 阶段 6 | 两阶段 / 网络 DEA | `network_dea.py` | 计划中 |
