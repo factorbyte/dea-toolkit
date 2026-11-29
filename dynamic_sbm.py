@@ -442,7 +442,6 @@ class DynamicSBMModel:
         period_scores = np.empty(n_periods)
         for period_index in range(n_periods):
             start = period_index * block_size
-            lambda_start = start
             slack_input_start = start + n_entities
             slack_good_output_start = slack_input_start + n_inputs
             slack_good_carry_start = slack_good_output_start + n_outputs
