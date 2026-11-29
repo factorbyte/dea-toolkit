@@ -224,7 +224,20 @@ class DirectionalDistanceModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> DirectionalDistanceResult:
-        """求解全部 DMU 的方向距离函数。"""
+        """求解全部 DMU 的方向距离函数。
+
+        处理逻辑：把非期望产出并入投入块 → 按 direction_mode 构造方向 →
+        逐个 DMU 求解 max β 的 DDF 线性规划 → 汇总 β、排名与投影松弛。
+
+        参数:
+            data: 已完成 IO 校验的 DEAData。
+
+        返回:
+            DirectionalDistanceResult，包含 β、有效标记、排名与松弛。
+
+        副作用:
+            无；共求解 n 个线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         n_inputs = data.input_matrix.shape[0]
         n_desirable_outputs = data.desirable_output_matrix.shape[0]

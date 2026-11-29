@@ -94,6 +94,17 @@ class RAMModelTest(unittest.TestCase):
         self.assertTrue(np.all(result.measure_values >= 0.0))
         self.assertTrue(np.all(result.measure_values <= 1.0))
 
+    def test_constant_input_group_uses_output_ranges(self):
+        data = DEAData(
+            ["A", "B"],
+            np.array([[5.0, 5.0]]),
+            np.array([[1.0, 2.0]]),
+        )
+        result = SlackSumModel("ram", "vrs").solve(data)
+        self.assertTrue(any("极差为 0" in note for note in result.notes))
+        self.assertTrue(np.all(result.measure_values >= 0.0))
+        self.assertTrue(np.all(result.measure_values <= 1.0))
+
     def test_ram_records_include_score_and_objective(self):
         result = SlackSumModel("ram", "vrs").solve(make_ram_data())
         column_names = ColumnNames(input_columns=("x",), desirable_output_columns=("y",))
