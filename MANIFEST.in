@@ -1,0 +1,5 @@
+prune tests
+exclude sample_data.csv
+prune .idea
+prune .ruff_cache
+global-exclude __pycache__ *.py[cod]

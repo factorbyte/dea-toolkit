@@ -178,7 +178,9 @@ dea-toolkit/
 ├── by_production.py          # By-production（简化）
 ├── interval_dea.py           # 区间 / 模糊 DEA
 ├── stochastic_dea.py         # 随机 DEA（蒙特卡洛）
-├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域、资本存量、工业增加值、产业结构）
+├── sample_data.csv           # 4 城市 × 3 年面板示例（仓库示例，不打入 PyPI 包）
+├── pyproject.toml            # PyPI 打包与 dea-* 命令行入口
+├── LICENSE                   # MIT
 ├── requirements.txt
 └── tests/
     ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
@@ -210,10 +212,58 @@ dea-toolkit/
 
 ## 安装
 
-要求 Python ≥ 3.11：
+要求 Python ≥ 3.11。
+
+### 从 PyPI 安装
+
+```bash
+pip install dea-toolkit
+```
+
+每个模型对应一个 `dea-*` 命令，参数与原脚本一致；`--help` 查看完整选项：
+
+```text
+dea-super-sbm         super_sbm.py          标准 / 超效率 / 加权 SBM
+dea-radial            radial_models.py      CCR / BCC 径向模型
+dea-additive          additive_models.py    Additive / RAM
+dea-ddf               directional_distance.py  方向距离函数
+dea-cross-efficiency  cross_efficiency.py   交叉效率
+dea-context-dependent context_dependent_dea.py  Context-dependent DEA
+dea-bootstrap         bootstrap_dea.py      Simar-Wilson Bootstrap
+dea-undesirable-sbm   undesirable_sbm.py    严格非期望产出 SBM
+dea-weak-ddf          weak_disposability_ddf.py  弱可处置性 DDF
+dea-meta-frontier     meta_frontier.py      共同前沿
+dea-malmquist         malmquist_index.py    Malmquist / ML
+dea-window            window_analysis.py    窗口分析
+dea-dynamic-sbm       dynamic_sbm.py        动态 SBM
+dea-two-stage         two_stage_dea.py      串行两阶段网络 DEA
+dea-three-stage       three_stage_dea.py    三阶段 DEA
+dea-inverse           inverse_dea.py        Inverse DEA
+dea-tobit             dea_tobit.py          DEA-Tobit
+dea-weight-restricted weight_restricted_dea.py  权重约束 CCR
+dea-by-production     by_production.py      By-production
+dea-interval          interval_dea.py       区间 / 模糊 DEA
+dea-stochastic        stochastic_dea.py     随机 DEA
+```
+
+例如：
+
+```bash
+dea-super-sbm --demo
+dea-interval --demo --mode fuzzy --uncertainty 0.1
+dea-super-sbm path/to/data.csv --dmu-columns 城市代码 年份 \
+  --input-columns 资本投入 劳动投入 --desirable-output-columns GDP 财政收入
+```
+
+PyPI 的 wheel **不包含** `sample_data.csv`。安装包用户请先用 `--demo` 查看内置示例，
+或把数据文件路径作为第一个位置参数传入。仓库检出中仍保留该文件，可直接使用。
+
+### 从源码安装
 
 ```bash
 python -m pip install -r requirements.txt
+# 或者安装为可编辑包，获得 dea-* 命令
+python -m pip install -e .
 ```
 
 依赖：numpy、scipy、openpyxl。
