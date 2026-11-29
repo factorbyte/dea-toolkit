@@ -126,6 +126,17 @@
 - 输出系数、数值 Hessian 标准误、z 值与 p 值
 - 需要环境变量列；支持 `crs` / `vrs`
 
+### `weight_restricted_dea.py`：权重约束 CCR
+
+- 以第一项指标为基准设定投入/产出权重比例上下界（Assurance Region）
+- 当前为 CRS 乘数模型；不处理非期望产出
+
+### `by_production.py`：By-production（简化）
+
+- T1：全部投入 → 期望产出的运营效率
+- T2（简化）：污染性投入不扩张约束下最小化非期望产出比率
+- 综合效率 = (运营效率 + 环境效率) / 2；污染性投入由配置区指定
+
 ## 项目结构
 
 ```
@@ -148,6 +159,8 @@ dea-toolkit/
 ├── three_stage_dea.py        # 三阶段 DEA（DEA + SFA 调整）
 ├── inverse_dea.py            # Inverse DEA
 ├── dea_tobit.py              # DEA-Tobit
+├── weight_restricted_dea.py  # 权重约束 CCR
+├── by_production.py          # By-production（简化）
 ├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域、资本存量、工业增加值、产业结构）
 ├── requirements.txt
 └── tests/
@@ -171,7 +184,9 @@ dea-toolkit/
     ├── test_two_stage_dea.py
     ├── test_three_stage_dea.py
     ├── test_inverse_dea.py
-    └── test_dea_tobit.py
+    ├── test_dea_tobit.py
+    ├── test_weight_restricted_dea.py
+    └── test_by_production.py
 ```
 
 ## 安装
@@ -206,6 +221,8 @@ python two_stage_dea.py
 python three_stage_dea.py
 python inverse_dea.py
 python dea_tobit.py
+python weight_restricted_dea.py
+python by_production.py
 ```
 
 径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`；环境/面板脚本另有 `GROUP_COLUMN`、`PERIOD_COLUMN`、`ENTITY_COLUMNS`、`INDEX_TYPE`、`FRONTIER_MODE`、`WINDOW_WIDTH`、`GOOD_CARRY_OVER_COLUMNS`、`BAD_CARRY_OVER_COLUMNS`、`INTERMEDIATE_COLUMNS` 等。
@@ -230,6 +247,8 @@ python two_stage_dea.py --demo
 python three_stage_dea.py --demo
 python inverse_dea.py --demo --factor 1.1
 python dea_tobit.py --demo
+python weight_restricted_dea.py --demo
+python by_production.py --demo
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -329,9 +348,11 @@ python two_stage_dea.py --demo
 python three_stage_dea.py --demo --returns-to-scale vrs
 python inverse_dea.py --demo --factor 1.1
 python dea_tobit.py --demo
+python weight_restricted_dea.py --demo
+python by_production.py --demo
 ```
 
-所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板/网络/进阶脚本另支持 `--period-column`、`--entity-columns`、`--group-column`、`--good-carry-over-columns`、`--bad-carry-over-columns`、`--intermediate-columns`、`--environment-columns`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`、`--frontier`；窗口分析另有 `--window`；Inverse DEA 另有 `--factor`；Tobit 另有 `--censor-limit`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板/网络/进阶脚本另支持 `--period-column`、`--entity-columns`、`--group-column`、`--good-carry-over-columns`、`--bad-carry-over-columns`、`--intermediate-columns`、`--environment-columns`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`、`--frontier`；窗口分析另有 `--window`；Inverse DEA 另有 `--factor`；Tobit 另有 `--censor-limit`；By-production 另有 `--polluting-input-columns`；权重约束模型的上下界在配置区 `INPUT_WEIGHT_BOUNDS`、`OUTPUT_WEIGHT_BOUNDS` 中设置。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -339,7 +360,7 @@ python dea_tobit.py --demo
 python -m unittest discover -s tests -v
 ```
 
-当前共 126 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 136 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 
@@ -371,6 +392,7 @@ python -m unittest discover -s tests -v
 - 两阶段网络 DEA 为 CRS 串行 Kao–Hwang 合作式模型，中间产品使用共同乘数连接；阶段效率在整体效率固定后最大化阶段 1 得到，乘数非唯一时分解可能不唯一。当前不含共享投入、阶段 2 额外投入和非期望产出（若数据含非期望产出列，报表会提示已忽略）。
 - 三阶段 DEA 使用半正态 SFA 分解投入松弛；阶段 3 采用向上调整（最差环境与最差运气）。当前不纳入非期望产出。
 - Inverse DEA 是比例投入反推（α×原投入），不是逐项非比例反推；DEA-Tobit 使用上限 1 的右截断 MLE，标准误由数值 Hessian 计算。
+- 权重约束模型为 CRS 乘数型，比例界以第一项指标为基准；By-production 为简化版：T1 运营效率 + T2 污染性投入不扩张下的非期望产出比率，二者等权合成。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -395,4 +417,6 @@ python -m unittest discover -s tests -v
 | 已完成 | 三阶段 DEA（SFA 调整） | `three_stage_dea.py` | 已实现 |
 | 已完成 | Inverse DEA（比例投入反推） | `inverse_dea.py` | 已实现 |
 | 已完成 | DEA-Tobit | `dea_tobit.py` | 已实现 |
-| 阶段 7b | 权重约束、By-production、Min-max SBM、模糊/随机/区间 DEA | 待定 | 计划中 |
+| 已完成 | 权重约束（Assurance Region） | `weight_restricted_dea.py` | 已实现 |
+| 已完成 | By-production（简化） | `by_production.py` | 已实现 |
+| 阶段 7c | Min-max SBM、模糊/随机/区间 DEA | 待定 | 计划中 |
