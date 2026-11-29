@@ -107,6 +107,25 @@
 - 中间产品使用共同乘数连接两个阶段
 - 当前为 CRS 串行模型，不包含共享投入、阶段 2 额外投入与非期望产出
 
+### `three_stage_dea.py`：三阶段 DEA（DEA + SFA + DEA）
+
+- 阶段 1：投入导向径向 DEA，提取投入总松弛
+- 阶段 2：对每个投入松弛做半正态 SFA，分解环境效应、统计噪声与管理无效率
+- 阶段 3：将投入向上调整到最差环境/运气后重跑 DEA，得到管理效率
+- 需要环境变量列；支持 `crs` / `vrs`
+
+### `inverse_dea.py`：Inverse DEA
+
+- 给定目标产出倍数 f，求每个 DMU 的最小比例投入 α
+- 所需投入 = α × 原投入；当前为比例投入反推，不是逐项非比例模型
+- 支持 `crs` / `vrs`；不处理非期望产出
+
+### `dea_tobit.py`：DEA-Tobit
+
+- 第一阶段投入导向径向 DEA；第二阶段以效率为因变量、环境变量为自变量做上限 1 的 Tobit MLE
+- 输出系数、数值 Hessian 标准误、z 值与 p 值
+- 需要环境变量列；支持 `crs` / `vrs`
+
 ## 项目结构
 
 ```
@@ -126,7 +145,10 @@ dea-toolkit/
 ├── window_analysis.py        # 窗口分析
 ├── dynamic_sbm.py            # Tone-Tsutsui 动态 SBM
 ├── two_stage_dea.py          # 串行两阶段网络 DEA
-├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域、资本存量、工业增加值）
+├── three_stage_dea.py        # 三阶段 DEA（DEA + SFA 调整）
+├── inverse_dea.py            # Inverse DEA
+├── dea_tobit.py              # DEA-Tobit
+├── sample_data.csv           # 4 城市 × 3 年面板示例（含区域、资本存量、工业增加值、产业结构）
 ├── requirements.txt
 └── tests/
     ├── generate_goldens.py       # 重新生成 super_sbm 输出基线（手动运行）
@@ -146,7 +168,10 @@ dea-toolkit/
     ├── test_malmquist_index.py
     ├── test_window_analysis.py
     ├── test_dynamic_sbm.py
-    └── test_two_stage_dea.py
+    ├── test_two_stage_dea.py
+    ├── test_three_stage_dea.py
+    ├── test_inverse_dea.py
+    └── test_dea_tobit.py
 ```
 
 ## 安装
@@ -178,6 +203,9 @@ python malmquist_index.py
 python window_analysis.py
 python dynamic_sbm.py
 python two_stage_dea.py
+python three_stage_dea.py
+python inverse_dea.py
+python dea_tobit.py
 ```
 
 径向模型另有 `ORIENTATION`（`input` / `output`）与 `RETURNS_TO_SCALE`（`crs` / `vrs`）；SBM 另有 `INPUT_WEIGHTS` / `OUTPUT_WEIGHTS`；加性族另有 `MODEL`（`additive` / `ram`）与 `RETURNS_TO_SCALE`；DDF 另有 `DIRECTION_MODE`（`proportional` / `unit`）与 `RETURNS_TO_SCALE`；交叉效率另有 `SECONDARY_OBJECTIVE` 与 `MATRIX_FILE`；Context-dependent 另有 `COMPARISON_DISTANCE` 与 `RETURNS_TO_SCALE`；Bootstrap 另有 `BOOTSTRAP_REPETITIONS`、`CONFIDENCE_LEVEL`、`RANDOM_SEED`、`SMOOTHING_BANDWIDTH`；环境/面板脚本另有 `GROUP_COLUMN`、`PERIOD_COLUMN`、`ENTITY_COLUMNS`、`INDEX_TYPE`、`FRONTIER_MODE`、`WINDOW_WIDTH`、`GOOD_CARRY_OVER_COLUMNS`、`BAD_CARRY_OVER_COLUMNS`、`INTERMEDIATE_COLUMNS` 等。
@@ -199,6 +227,9 @@ python malmquist_index.py --demo
 python window_analysis.py --demo --window 2
 python dynamic_sbm.py --demo
 python two_stage_dea.py --demo
+python three_stage_dea.py --demo
+python inverse_dea.py --demo --factor 1.1
+python dea_tobit.py --demo
 ```
 
 3. 命令行覆盖示例（完整参数见各脚本 `--help`）：
@@ -292,7 +323,15 @@ python malmquist_index.py --demo --index ml --frontier global
 python two_stage_dea.py --demo
 ```
 
-所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板/网络脚本另支持 `--period-column`、`--entity-columns`、`--group-column`、`--good-carry-over-columns`、`--bad-carry-over-columns`、`--intermediate-columns`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`、`--frontier`；窗口分析另有 `--window`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
+阶段七进阶脚本的快速示例：
+
+```bash
+python three_stage_dea.py --demo --returns-to-scale vrs
+python inverse_dea.py --demo --factor 1.1
+python dea_tobit.py --demo
+```
+
+所有脚本的数据参数一致：`--dmu-columns`、`--input-columns`、`--desirable-output-columns`、`--undesirable-output-columns`、`--sheet`、`--result-file`、`--demo`；面板/网络/进阶脚本另支持 `--period-column`、`--entity-columns`、`--group-column`、`--good-carry-over-columns`、`--bad-carry-over-columns`、`--intermediate-columns`、`--environment-columns`。SBM 另有 `--returns-to-scale/--rts`、`--score-mode/--mode`、`--tolerance/--tol`、`--input-weights`、`--output-weights`；径向模型另有 `--orientation/--orient`；加性族另有 `--model`；DDF 另有 `--direction`；交叉效率另有 `--objective`、`--matrix-file`；Context-dependent 另有 `--distance`；Bootstrap 另有 `--repetitions`、`--confidence`、`--seed`、`--bandwidth`；Malmquist 另有 `--index`、`--frontier`；窗口分析另有 `--window`；Inverse DEA 另有 `--factor`；Tobit 另有 `--censor-limit`。旧短选项（`--dmu-cols`、`--inputs`、`--outputs`、`--bad-outputs`、`--rts`、`--mode`、`--tol`、`--out`）保留为别名。
 
 4. 运行测试：
 
@@ -300,19 +339,19 @@ python two_stage_dea.py --demo
 python -m unittest discover -s tests -v
 ```
 
-当前共 117 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 126 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 
 `sample_data.csv` 为 4 个城市 × 3 年的面板示例：
 
 ```csv
-城市代码,年份,区域,资本投入,劳动投入,GDP,财政收入,工业废水排放量,资本存量,工业增加值
-110000,2021,北部,800,600,1000,300,120,3000,500
+城市代码,年份,区域,资本投入,劳动投入,GDP,财政收入,工业废水排放量,资本存量,工业增加值,产业结构
+110000,2021,北部,800,600,1000,300,120,3000,500,0.52
 ...
 ```
 
-`区域` 列用于共同前沿/分组分析；`资本存量` 用作动态 SBM 的好结转变量；`工业增加值` 用作两阶段网络 DEA 的中间产品；Malmquist 需要 `年份` 与 `城市代码` 作为期别/实体列。
+`区域` 列用于共同前沿/分组分析；`资本存量` 用作动态 SBM 的好结转变量；`工业增加值` 用作两阶段网络 DEA 的中间产品；`产业结构` 用作三阶段 DEA/DEA-Tobit 的环境变量；Malmquist 需要 `年份` 与 `城市代码` 作为期别/实体列。
 
 当前所有脚本都要求指标为正数；非期望产出为 0 时需先处理（例如替换为很小的正数，或改用其他模型）。
 
@@ -330,6 +369,8 @@ python -m unittest discover -s tests -v
 - 共同前沿要求分组列；Malmquist/ML 要求平衡面板（每个实体在每个期别都有观测）。ML 的 DDF 允许 β 为负以处理混合期参考技术；全局模式使用跨期合并前沿。
 - 窗口分析对每个窗口内所有实体-期别观测做投入导向径向 DEA；动态 SBM 要求平衡面板，好/坏结转变量须为正数，且当前实现只包含好/坏结转（不含 free/fixed 结转）。
 - 两阶段网络 DEA 为 CRS 串行 Kao–Hwang 合作式模型，中间产品使用共同乘数连接；阶段效率在整体效率固定后最大化阶段 1 得到，乘数非唯一时分解可能不唯一。当前不含共享投入、阶段 2 额外投入和非期望产出（若数据含非期望产出列，报表会提示已忽略）。
+- 三阶段 DEA 使用半正态 SFA 分解投入松弛；阶段 3 采用向上调整（最差环境与最差运气）。当前不纳入非期望产出。
+- Inverse DEA 是比例投入反推（α×原投入），不是逐项非比例反推；DEA-Tobit 使用上限 1 的右截断 MLE，标准误由数值 Hessian 计算。
 - 公共逻辑集中在 `dea_core.py`；新增模型时复用其中的数据读取、报表与线性规划工具，模型数学留在各自脚本。
 
 ## 模型路线图
@@ -351,4 +392,7 @@ python -m unittest discover -s tests -v
 | 已完成 | 窗口分析 | `window_analysis.py` | 已实现 |
 | 已完成 | 动态 SBM（好/坏结转） | `dynamic_sbm.py` | 已实现 |
 | 已完成 | 串行两阶段网络 DEA（Kao–Hwang） | `two_stage_dea.py` | 已实现 |
-| 阶段 7+ | 三阶段 DEA、权重约束、By-production、Min-max SBM、模糊/随机/区间 DEA、Inverse DEA、DEA-Tobit | 待定 | 计划中 |
+| 已完成 | 三阶段 DEA（SFA 调整） | `three_stage_dea.py` | 已实现 |
+| 已完成 | Inverse DEA（比例投入反推） | `inverse_dea.py` | 已实现 |
+| 已完成 | DEA-Tobit | `dea_tobit.py` | 已实现 |
+| 阶段 7b | 权重约束、By-production、Min-max SBM、模糊/随机/区间 DEA | 待定 | 计划中 |
