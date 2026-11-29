@@ -13,3 +13,8 @@ results/
 dea_results*.csv
 *.log
 .DS_Store
+
+# 打包产物
+build/
+dist/
+*.egg-info/

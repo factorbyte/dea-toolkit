@@ -1,0 +1,71 @@
+[build-system]
+requires = ["setuptools>=77", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dea-toolkit"
+version = "0.1.0"
+description = "Data envelopment analysis (DEA) toolkit with 21 command-line models"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Ethan Wang", email = "15940618608@163.com" }]
+keywords = ["DEA", "efficiency", "SBM", "Malmquist", "operations research"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: Science/Research",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
+  "Topic :: Scientific/Engineering :: Mathematics",
+]
+dependencies = [
+  "numpy>=2.0,<2.8",
+  "scipy>=1.16,<2",
+  "openpyxl>=3.1,<4",
+]
+
+[project.optional-dependencies]
+dev = ["build>=1.5", "twine>=6.1", "pytest>=8", "ruff>=0.6"]
+
+[project.urls]
+Homepage = "https://github.com/factorbyte/dea-toolkit"
+Repository = "https://github.com/factorbyte/dea-toolkit"
+Issues = "https://github.com/factorbyte/dea-toolkit/issues"
+
+[project.scripts]
+dea-super-sbm = "super_sbm:main"
+dea-radial = "radial_models:main"
+dea-additive = "additive_models:main"
+dea-ddf = "directional_distance:main"
+dea-cross-efficiency = "cross_efficiency:main"
+dea-context-dependent = "context_dependent_dea:main"
+dea-bootstrap = "bootstrap_dea:main"
+dea-undesirable-sbm = "undesirable_sbm:main"
+dea-weak-ddf = "weak_disposability_ddf:main"
+dea-meta-frontier = "meta_frontier:main"
+dea-malmquist = "malmquist_index:main"
+dea-window = "window_analysis:main"
+dea-dynamic-sbm = "dynamic_sbm:main"
+dea-two-stage = "two_stage_dea:main"
+dea-three-stage = "three_stage_dea:main"
+dea-inverse = "inverse_dea:main"
+dea-tobit = "dea_tobit:main"
+dea-weight-restricted = "weight_restricted_dea:main"
+dea-by-production = "by_production:main"
+dea-interval = "interval_dea:main"
+dea-stochastic = "stochastic_dea:main"
+
+[tool.setuptools]
+py-modules = [
+  "dea_core", "radial_models", "super_sbm", "additive_models",
+  "directional_distance", "cross_efficiency", "context_dependent_dea",
+  "bootstrap_dea", "undesirable_sbm", "weak_disposability_ddf",
+  "meta_frontier", "malmquist_index", "window_analysis", "dynamic_sbm",
+  "two_stage_dea", "three_stage_dea", "inverse_dea", "dea_tobit",
+  "weight_restricted_dea", "by_production", "interval_dea", "stochastic_dea",
+]
