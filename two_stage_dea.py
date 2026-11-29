@@ -189,6 +189,10 @@ class TwoStageModel:
         stage1_scores = np.empty(n_dmus)
         stage2_scores = np.empty(n_dmus)
         notes: list[str] = []
+        if data.undesirable_output_matrix.shape[0]:
+            notes.append(
+                "两阶段网络模型暂未纳入非期望产出；当前期非期望产出已被忽略"
+            )
         for dmu_index in range(n_dmus):
             overall, e1, e2 = self._solve_dmu(X, Z, Y, dmu_index)
             overall_scores[dmu_index] = overall

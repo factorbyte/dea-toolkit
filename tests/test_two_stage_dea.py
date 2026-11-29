@@ -34,6 +34,21 @@ class TwoStageTest(unittest.TestCase):
         np.testing.assert_array_equal(result.efficiency_mask, [True, True, False])
         np.testing.assert_array_equal(result.ranks, [1, 1, 3])
 
+    def test_undesirable_outputs_are_ignored_with_note(self):
+        base = make_data()
+        with_bad = DEAData(
+            base.dmu_names,
+            base.input_matrix,
+            base.desirable_output_matrix,
+            undesirable_output_matrix=np.ones((1, 3)),
+            intermediate_matrix=base.intermediate_matrix,
+        )
+        result = TwoStageModel().solve(with_bad)
+        self.assertTrue(any("非期望产出" in note for note in result.notes))
+        np.testing.assert_allclose(
+            result.overall_scores, [1.0, 1.0, 0.5], atol=1e-6
+        )
+
     def test_requires_intermediate_products(self):
         data = DEAData(
             ["A", "B"],
