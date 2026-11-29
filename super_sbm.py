@@ -11,10 +11,10 @@
 
 结构：
   - 顶部【用户配置区】：数据路径与投入/期望产出/非期望产出变量；
-  - DEAData       读取 CSV/Excel 并校验数据；
-  - SBMModel      标准 SBM 与超效率 SBM 求解；
-  - DEAResult     结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口（解析参数、调用模型、输出结果）。
+  - dea_core.py              数据读取与校验、报表/CSV 辅助、线性规划求解；
+  - SBMModel                 标准 SBM 与超效率 SBM 求解；
+  - SBMResult                结果、控制台报表与 CSV 导出；
+  - CommandLineApplication   命令行应用入口（解析参数、调用模型、输出结果）。
 
 数据：CSV / Excel（.xlsx/.xlsm）均可；每个 DMU 一行；所有指标须为正数。
 面板数据中 DMU 是“城市-年份”观测，可用多列自动拼接名称。
@@ -48,405 +48,44 @@ RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"�
 # ==========================================================================
 
 import argparse
-import csv
 import os
 import sys
-import unicodedata
-from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 
 import numpy as np
-from numpy.typing import ArrayLike
-from openpyxl import Workbook, load_workbook
-from openpyxl.worksheet.worksheet import Worksheet
-from scipy.optimize import linprog
 
-EFFICIENCY_TOLERANCE = 1e-6  # 判定 DMU 是否有效的默认容差
-SCORE_DECIMALS = 6           # 得分展示与排名比较保留的小数位
-MIN_SCALING_FACTOR = 1e-12   # Charnes-Cooper 变换中缩放因子的下限
+from dea_core import (
+    ColumnNames,
+    DataCommandLine,
+    DataSettings,
+    DEAData,
+    EFFICIENCY_TOLERANCE,
+    MIN_SCALING_FACTOR,
+    SCORE_DECIMALS,
+    assign_ranks_with_ties,
+    format_table,
+    round_score,
+    solve_linear_program,
+    write_csv_records,
+)
 
-
-@dataclass(frozen=True)
-class ColumnNames:
-    """一次运行使用的列名：DMU 标识列与三组指标列。"""
-
-    dmu_columns: tuple[str, ...] = ()
-    input_columns: tuple[str, ...] = ()
-    desirable_output_columns: tuple[str, ...] = ()
-    undesirable_output_columns: tuple[str, ...] = ()
-
-
-class DEAData:
-    """DMU 数据：名称与投入/期望产出/非期望产出矩阵，负责读取与校验。
-
-    属性:
-        dmu_names: DMU 名称（长度 n）
-        input_matrix: (m, n) 投入矩阵
-        desirable_output_matrix: (g, n) 期望产出矩阵
-        undesirable_output_matrix: (b, n) 非期望产出矩阵；没有时为 (0, n)
-    """
-
-    def __init__(self, dmu_names: Sequence[str] | None, input_matrix: ArrayLike,
-                 desirable_output_matrix: ArrayLike,
-                 undesirable_output_matrix: ArrayLike | None = None) -> None:
-        """构造并校验数据；所有指标须为正数。
-
-        参数:
-            dmu_names: 长度 n 的 DMU 名称序列，None 时自动生成
-            input_matrix: (m, n) 投入矩阵
-            desirable_output_matrix: (g, n) 期望产出矩阵
-            undesirable_output_matrix: (b, n) 非期望产出矩阵，可为 None 或空
-        异常:
-            ValueError：形状不一致、非正数、NaN/Inf、名称重复或为空
-        """
-        input_matrix = self._validate_matrix(input_matrix, "投入")
-        desirable_output_matrix = self._validate_matrix(desirable_output_matrix, "期望产出")
-        if input_matrix.shape[1] != desirable_output_matrix.shape[1]:
-            raise ValueError(
-                f"投入与期望产出的 DMU 数量不一致: "
-                f"{input_matrix.shape[1]} vs {desirable_output_matrix.shape[1]}"
-            )
-        n_dmus = input_matrix.shape[1]
-        if undesirable_output_matrix is None or np.size(undesirable_output_matrix) == 0:
-            undesirable_output_matrix = np.zeros((0, n_dmus))
-        else:
-            undesirable_output_matrix = self._validate_matrix(undesirable_output_matrix, "非期望产出")
-            if undesirable_output_matrix.shape[1] != n_dmus:
-                raise ValueError(
-                    f"非期望产出与投入的 DMU 数量不一致: "
-                    f"{undesirable_output_matrix.shape[1]} vs {n_dmus}"
-                )
-
-        self.dmu_names = self._validate_dmu_names(dmu_names, n_dmus)
-        self.input_matrix = input_matrix
-        self.desirable_output_matrix = desirable_output_matrix
-        self.undesirable_output_matrix = undesirable_output_matrix
-
-    @classmethod
-    def from_file(cls, path: str, sheet_selector: int | str | None,
-                  column_names: ColumnNames) -> "DEAData":
-        """从 CSV/Excel 数据表（首行表头）构造 DEAData。
-
-        参数:
-            path: 数据文件路径（.csv/.xlsx/.xlsm）
-            sheet_selector: Excel 工作表名或序号；CSV 忽略
-            column_names: 列名定义（DMU 标识列 + 三组指标列）
-        返回:
-            DEAData
-        副作用:
-            读取文件；不写文件
-        """
-        raw_rows = cls._read_rows(path, sheet_selector)
-        column_titles, data_rows = cls._normalize_table(raw_rows)
-        dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix = (
-            cls._parse_table(column_titles, data_rows, column_names)
-        )
-        return cls(dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)
-
-    @classmethod
-    def demo(cls) -> "DEAData":
-        """内置 4 个城市 × 3 年的面板示例数据。
-
-        返回:
-            DEAData（2 投入、2 期望产出、1 非期望产出）
-        """
-        demo_rows = [
-            ("110000", 2021, 800, 600, 1000, 300, 120),
-            ("110000", 2022, 850, 620, 1080, 320, 110),
-            ("110000", 2023, 900, 650, 1170, 345, 100),
-            ("120000", 2021, 500, 400, 600, 180, 150),
-            ("120000", 2022, 520, 420, 640, 190, 140),
-            ("120000", 2023, 550, 440, 690, 205, 130),
-            ("310000", 2021, 780, 700, 950, 340, 130),
-            ("310000", 2022, 820, 730, 1020, 360, 115),
-            ("310000", 2023, 870, 760, 1100, 385, 105),
-            ("440100", 2021, 650, 520, 720, 230, 170),
-            ("440100", 2022, 690, 545, 780, 250, 160),
-            ("440100", 2023, 730, 570, 840, 270, 150),
-        ]
-        dmu_names = [f"{city_code}-{year}" for city_code, year, *_ in demo_rows]
-        input_matrix = np.array([[row[2], row[3]] for row in demo_rows], dtype=float).T
-        desirable_output_matrix = np.array(
-            [[row[4], row[5]] for row in demo_rows], dtype=float
-        ).T
-        undesirable_output_matrix = np.array(
-            [[row[6]] for row in demo_rows], dtype=float
-        ).T
-        return cls(dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)
-
-    @classmethod
-    def _read_rows(cls, path: str, sheet_selector: int | str | None) -> list[list[str]]:
-        """按扩展名选择读取器；.xls 给出转换提示。
-
-        参数:
-            path: 数据文件路径
-            sheet_selector: Excel 工作表名或序号；CSV 忽略
-        返回:
-            原始单元格行（字符串）
-        """
-        file_extension = os.path.splitext(path)[1].lower()
-        if file_extension in (".xlsx", ".xlsm"):
-            return cls._read_excel(path, sheet_selector)
-        if file_extension == ".xls":
-            raise ValueError("不支持旧版 .xls 文件，请在 Excel 中另存为 .xlsx 后重试")
-        return cls._read_csv(path)
-
-    @staticmethod
-    def _read_csv(path: str) -> list[list[str]]:
-        """依次尝试 UTF-8(带 BOM) 与 GB18030 读取 CSV。
-
-        参数:
-            path: CSV 文件路径
-        返回:
-            原始单元格行（字符串）
-        副作用:
-            读取文件；失败时抛 ValueError（含路径上下文）
-        """
-        for encoding in ("utf-8-sig", "gb18030"):
-            try:
-                with open(path, "r", encoding=encoding, newline="") as file_handle:
-                    return [list(row) for row in csv.reader(file_handle)]
-            except UnicodeDecodeError:
-                continue
-            except (OSError, csv.Error) as exc:
-                raise ValueError(f"无法读取 CSV 文件 '{path}': {exc}") from exc
-        raise ValueError(f"无法识别文件编码（已尝试 UTF-8 与 GB18030）: {path}")
-
-    @staticmethod
-    def _read_excel(path: str, sheet_selector: int | str | None) -> list[list[str]]:
-        """读取 Excel 指定工作表。
-
-        参数:
-            path: Excel 文件路径（.xlsx/.xlsm）
-            sheet_selector: 工作表名或序号（0 开始）
-        返回:
-            原始单元格行（字符串）
-        副作用:
-            只读打开文件，并在 finally 中关闭工作簿
-        """
-        try:
-            workbook = load_workbook(path, read_only=True, data_only=True)
-        except Exception as exc:  # openpyxl 对损坏文件抛出的异常类型较杂，此处统一转换
-            raise ValueError(f"无法读取 Excel 文件 '{path}': {exc}") from exc
-        try:
-            worksheet = DEAData._select_worksheet(workbook, sheet_selector)
-            return [[DEAData._cell_to_text(value) for value in row]
-                    for row in worksheet.iter_rows(values_only=True)]
-        finally:
-            workbook.close()
-
-    @staticmethod
-    def _select_worksheet(workbook: Workbook, sheet_selector: int | str | None) -> Worksheet:
-        """按名称或序号（0 开始）定位工作表。
-
-        参数:
-            workbook: 已打开的工作簿
-            sheet_selector: 工作表序号、名称，或 None（默认第一个）
-        返回:
-            目标 Worksheet
-        """
-        if sheet_selector is None:
-            sheet_selector = 0
-        if isinstance(sheet_selector, str) and sheet_selector.strip().isdigit():
-            sheet_selector = int(sheet_selector.strip())
-        if isinstance(sheet_selector, int):
-            if not 0 <= sheet_selector < len(workbook.worksheets):
-                worksheet_titles = [worksheet.title for worksheet in workbook.worksheets]
-                raise ValueError(
-                    f"工作表序号 {sheet_selector} 超出范围，共 {len(worksheet_titles)} 个: "
-                    f"{worksheet_titles}"
-                )
-            return workbook.worksheets[sheet_selector]
-        if str(sheet_selector) not in workbook.sheetnames:
-            raise ValueError(f"工作表 '{sheet_selector}' 不存在，可选: {workbook.sheetnames}")
-        return workbook[str(sheet_selector)]
-
-    @staticmethod
-    def _normalize_table(raw_rows: Iterable[Iterable[object]]) -> tuple[list[str], list[list[str]]]:
-        """单元格转文本、去空行、去尾部空列、校验表头。
-
-        参数:
-            raw_rows: 文件读取得到的原始行
-        返回:
-            (表头, 数据行)；单元格均为字符串
-        """
-        table_rows = [[DEAData._cell_to_text(cell) for cell in row] for row in raw_rows]
-        table_rows = [row for row in table_rows if any(row)]
-        if len(table_rows) < 2:
-            raise ValueError("数据至少需要 1 行表头 + 1 行数据")
-        column_titles = table_rows[0]
-        while column_titles and not column_titles[-1]:
-            column_titles.pop()
-        if not column_titles:
-            raise ValueError("数据表头为空")
-        duplicate_titles = [name for name, count in Counter(column_titles).items() if count > 1]
-        if duplicate_titles:
-            raise ValueError(f"表头存在重复列名: {duplicate_titles}")
-        return column_titles, table_rows[1:]
-
-    @staticmethod
-    def _parse_table(column_titles: list[str], data_rows: list[list[str]],
-                     column_names: ColumnNames) -> tuple[list[str], np.ndarray, np.ndarray, np.ndarray]:
-        """校验列名并解析出 DMU 名称与三组矩阵。
-
-        参数:
-            column_titles: 表头列名
-            data_rows: 数据行（字符串单元格）
-            column_names: DMU 标识列与三组指标列的定义
-        返回:
-            (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix)；
-            未配置非期望产出时 undesirable_output_matrix 形状为 (0, n)
-        """
-        dmu_columns = list(column_names.dmu_columns)
-        input_columns = list(column_names.input_columns)
-        desirable_output_columns = list(column_names.desirable_output_columns)
-        undesirable_output_columns = list(column_names.undesirable_output_columns)
-        if not input_columns or not desirable_output_columns:
-            raise ValueError(
-                "投入列（INPUT_COLUMNS）和期望产出列（DESIRABLE_OUTPUT_COLUMNS）不能为空"
-            )
-
-        indicator_columns = input_columns + desirable_output_columns + undesirable_output_columns
-        duplicate_columns = [name for name, count in Counter(indicator_columns).items() if count > 1]
-        if duplicate_columns:
-            raise ValueError(f"投入/期望产出/非期望产出列名存在重复: {duplicate_columns}")
-        missing_columns = [name for name in indicator_columns if name not in column_titles]
-        if missing_columns:
-            raise ValueError(f"数据中不存在列: {missing_columns}；可用列: {column_titles}")
-
-        if dmu_columns:
-            missing_dmu_columns = [name for name in dmu_columns if name not in column_titles]
-            if missing_dmu_columns:
-                raise ValueError(f"DMU 标识列不存在: {missing_dmu_columns}；可用列: {column_titles}")
-            if set(dmu_columns) & set(indicator_columns):
-                raise ValueError("DMU 标识列不能与指标列重复")
-            auto_generate_names = False
-        elif column_titles[0] not in indicator_columns:
-            dmu_columns = [column_titles[0]]
-            auto_generate_names = False
-        else:
-            auto_generate_names = True
-
-        column_positions = {name: position for position, name in enumerate(column_titles)}
-        dmu_names, input_values, desirable_output_values, undesirable_output_values = [], [], [], []
-        for row_number, row in enumerate(data_rows, start=1):
-            if len(row) < len(column_titles):
-                raise ValueError(
-                    f"数据第 {row_number} 行字段数不足（{len(row)} < {len(column_titles)}）"
-                )
-            if auto_generate_names:
-                dmu_names.append(f"DMU{row_number}")
-            else:
-                dmu_key_parts = [
-                    DEAData._cell_to_text(row[column_positions[name]]) for name in dmu_columns
-                ]
-                if any(not part for part in dmu_key_parts):
-                    raise ValueError(f"数据第 {row_number} 行的 DMU 标识存在空值")
-                dmu_names.append("-".join(dmu_key_parts))
-            input_values.append([
-                DEAData._parse_number(row[column_positions[name]], name, row_number)
-                for name in input_columns
-            ])
-            desirable_output_values.append([
-                DEAData._parse_number(row[column_positions[name]], name, row_number)
-                for name in desirable_output_columns
-            ])
-            undesirable_output_values.append([
-                DEAData._parse_number(row[column_positions[name]], name, row_number)
-                for name in undesirable_output_columns
-            ])
-
-        n_dmus = len(dmu_names)
-        return (
-            dmu_names,
-            np.asarray(input_values, dtype=float).T,
-            np.asarray(desirable_output_values, dtype=float).T,
-            (np.asarray(undesirable_output_values, dtype=float).T if undesirable_output_columns
-             else np.zeros((0, n_dmus))),
-        )
-
-    @staticmethod
-    def _validate_dmu_names(dmu_names: Sequence[str] | None, n_dmus: int) -> list[str]:
-        """校验 DMU 名称数量、空值与唯一性；dmu_names 为 None 时自动生成。
-
-        参数:
-            dmu_names: 名称序列或 None
-            n_dmus: DMU 数量
-        返回:
-            清理后的名称列表
-        """
-        if dmu_names is None:
-            return [f"DMU{index + 1}" for index in range(n_dmus)]
-        cleaned_names = [str(name).strip() for name in dmu_names]
-        if len(cleaned_names) != n_dmus:
-            raise ValueError(f"DMU 名称数量 ({len(cleaned_names)}) 与数据列数 ({n_dmus}) 不一致")
-        if any(not name for name in cleaned_names):
-            raise ValueError("DMU 名称存在空值")
-        duplicate_names = [name for name, count in Counter(cleaned_names).items() if count > 1]
-        if duplicate_names:
-            raise ValueError(
-                f"DMU 名称存在重复: {duplicate_names[:5]}；"
-                "面板数据请把城市代码与年份一起作为 DMU 标识列"
-            )
-        return cleaned_names
-
-    @staticmethod
-    def _validate_matrix(matrix_values: ArrayLike, matrix_label: str) -> np.ndarray:
-        """校验外部输入矩阵：二维、非空、有限、全为正数。
-
-        参数:
-            matrix_values: 外部传入的矩阵（列表/数组）
-            matrix_label: 用于错误信息的指标类别
-        返回:
-            校验后的 float64 二维数组
-        """
-        matrix = np.asarray(matrix_values, dtype=float)
-        if matrix.ndim != 2 or matrix.shape[0] == 0 or matrix.shape[1] == 0:
-            raise ValueError(f"{matrix_label}矩阵必须是非空的二维数组（指标数 × DMU 数）")
-        if not np.isfinite(matrix).all():
-            raise ValueError(f"{matrix_label}矩阵包含 NaN 或 Inf")
-        if (matrix <= 0).any():
-            raise ValueError(f"{matrix_label}存在非正数；SBM 要求全部指标为正数（> 0）")
-        return matrix
-
-    @staticmethod
-    def _cell_to_text(cell_value: object) -> str:
-        """单元格转字符串；整数值的浮点数去掉 .0（如 Excel 年份 2021.0 → 2021）。
-
-        参数:
-            cell_value: 原始单元格值
-        返回:
-            去除首尾空白的字符串
-        """
-        if cell_value is None:
-            return ""
-        if isinstance(cell_value, float) and cell_value.is_integer():
-            return str(int(cell_value))
-        return str(cell_value).strip()
-
-    @staticmethod
-    def _parse_number(cell_text: str, column_name: str, row_number: int) -> float:
-        """解析数值单元格。
-
-        参数:
-            cell_text: 单元格文本
-            column_name: 列名（用于错误信息）
-            row_number: 数据行号（用于错误信息）
-        返回:
-            浮点数值；失败时抛出带定位信息的 ValueError
-        """
-        normalized_text = str(cell_text).strip().replace(",", "")
-        try:
-            return float(normalized_text)
-        except ValueError as exc:
-            raise ValueError(
-                f"数据第 {row_number} 行 '{column_name}' 列不是数字: {cell_text!r}"
-            ) from exc
+DATA_COMMAND_LINE = DataCommandLine(
+    settings=DataSettings(
+        data_file=DATA_FILE,
+        excel_sheet=EXCEL_SHEET,
+        dmu_columns=tuple(DMU_COLUMNS),
+        input_columns=tuple(INPUT_COLUMNS),
+        desirable_output_columns=tuple(DESIRABLE_OUTPUT_COLUMNS),
+        undesirable_output_columns=tuple(UNDESIRABLE_OUTPUT_COLUMNS),
+        result_file=RESULT_FILE,
+    ),
+    script_directory=os.path.dirname(os.path.abspath(__file__)),
+)
 
 
 @dataclass
-class DEAResult:
+class SBMResult:
     """一次 DEA 求解的结果，含报表与 CSV 导出。"""
 
     dmu_names: list[str]                     # DMU 名称
@@ -484,25 +123,25 @@ class DEAResult:
             raw_super_score = self.super_efficiency_scores[dmu_index]
             record = {
                 "dmu": dmu_name,
-                "final_score": self._round_score(self.final_scores[dmu_index]),
-                "standard_sbm_score": self._round_score(self.standard_scores[dmu_index]),
+                "final_score": round_score(self.final_scores[dmu_index]),
+                "standard_sbm_score": round_score(self.standard_scores[dmu_index]),
                 "super_efficiency_score": (
                     None if np.isnan(raw_super_score)
-                    else self._round_score(raw_super_score)
+                    else round_score(raw_super_score)
                 ),
                 "efficient": int(self.efficiency_mask[dmu_index]),
                 "rank": int(self.ranks[dmu_index]),
             }
             for indicator_index, column_name in enumerate(column_names.input_columns):
-                record[f"input_slack_{column_name}"] = self._round_score(
+                record[f"input_slack_{column_name}"] = round_score(
                     self.input_slacks[dmu_index, indicator_index]
                 )
             for indicator_index, column_name in enumerate(column_names.desirable_output_columns):
-                record[f"desirable_output_slack_{column_name}"] = self._round_score(
+                record[f"desirable_output_slack_{column_name}"] = round_score(
                     self.desirable_output_slacks[dmu_index, indicator_index]
                 )
             for indicator_index, column_name in enumerate(column_names.undesirable_output_columns):
-                record[f"undesirable_output_slack_{column_name}"] = self._round_score(
+                record[f"undesirable_output_slack_{column_name}"] = round_score(
                     self.undesirable_output_slacks[dmu_index, indicator_index]
                 )
             records.append(record)
@@ -517,12 +156,7 @@ class DEAResult:
         副作用:
             创建或覆盖 path 指向的文件
         """
-        records = self.to_records(column_names)
-        fieldnames = list(records[0].keys())
-        with open(path, "w", encoding="utf-8-sig", newline="") as file_handle:
-            writer = csv.DictWriter(file_handle, fieldnames=fieldnames)
-            writer.writeheader()
-            writer.writerows(records)
+        write_csv_records(path, self.to_records(column_names))
 
     def render_report(self, column_names: ColumnNames,
                       source_description: str | None = None) -> str:
@@ -570,7 +204,7 @@ class DEAResult:
                 "-" if np.isnan(raw_super_score) else f"{raw_super_score:.{SCORE_DECIMALS}f}",
                 str(int(self.ranks[dmu_index])),
             ])
-        report_lines.append(self._format_table(table_header, table_rows))
+        report_lines.append(format_table(table_header, table_rows))
         report_lines.append("")
 
         efficient_dmu_names = [self.dmu_names[i] for i in np.flatnonzero(self.efficiency_mask)]
@@ -602,55 +236,6 @@ class DEAResult:
             report_lines.append(f"提示: 其余 {len(self.notes) - 10} 条类似提示已省略")
         return "\n".join(report_lines)
 
-    @staticmethod
-    def _round_score(score: float) -> float:
-        """按 SCORE_DECIMALS 位小数取整，并把 -0.0 归一为 0.0。
-
-        参数:
-            score: 原始得分
-        返回:
-            保留 SCORE_DECIMALS 位小数的浮点数
-        """
-        rounded_score = round(float(score), SCORE_DECIMALS)
-        return 0.0 if rounded_score == 0 else rounded_score
-
-    @staticmethod
-    def _display_width(text: str) -> int:
-        """按终端显示宽度计算字符串长度（中日韩全角字符按 2 计）。
-
-        参数:
-            text: 待测文本
-        返回:
-            显示宽度
-        """
-        return sum(2 if unicodedata.east_asian_width(char) in ("W", "F") else 1 for char in text)
-
-    @classmethod
-    def _format_table(cls, table_header: list[str], table_rows: list[list[str]]) -> str:
-        """生成等宽文本表格：首列左对齐，其余列右对齐。
-
-        参数:
-            table_header: 表头单元格
-            table_rows: 数据单元格
-        返回:
-            多行表格字符串
-        """
-        all_rows = [table_header] + table_rows
-        column_widths = [
-            max(cls._display_width(row[column]) for row in all_rows)
-            for column in range(len(table_header))
-        ]
-        formatted_lines = []
-        for row_index, row in enumerate(all_rows):
-            cells = []
-            for column, cell in enumerate(row):
-                padding = " " * (column_widths[column] - cls._display_width(cell))
-                cells.append(cell + padding if column == 0 else padding + cell)
-            formatted_lines.append("  ".join(cells))
-            if row_index == 0:
-                formatted_lines.append("  ".join("-" * width for width in column_widths))
-        return "\n".join(formatted_lines)
-
 
 class SBMModel:
     """标准 SBM（Tone 2001）与超效率 SBM（Tone 2002）求解器（非导向）。
@@ -675,13 +260,13 @@ class SBMModel:
         self.score_mode = score_mode
         self.efficiency_tolerance = float(efficiency_tolerance)
 
-    def solve(self, data: DEAData) -> DEAResult:
+    def solve(self, data: DEAData) -> SBMResult:
         """执行两阶段求解：标准 SBM → 对有效 DMU 追加超效率 SBM。
 
         参数:
             data: 已完成 IO 校验的 DEAData
         返回:
-            DEAResult（得分、排名、松弛与提示）
+            SBMResult（得分、排名、松弛与提示）
         副作用:
             无；共求解 n 个标准 SBM 线性规划，并对每个有效 DMU 追加一个超效率规划
         """
@@ -731,12 +316,12 @@ class SBMModel:
                         f"{raw_super_score:.6f} 小于 1，"
                         "理论上不应出现（数值误差），最终得分按 1.0 处理"
                     )
-            ranks = self._assign_ranks_with_ties(final_scores)
+            ranks = assign_ranks_with_ties(final_scores)
         else:
             final_scores = np.minimum(standard_scores, 1.0)
-            ranks = self._assign_ranks_with_ties(final_scores)
+            ranks = assign_ranks_with_ties(final_scores)
 
-        return DEAResult(
+        return SBMResult(
             dmu_names=data.dmu_names,
             final_scores=final_scores,
             standard_scores=standard_scores,
@@ -812,15 +397,12 @@ class SBMModel:
             constraint_matrix[convexity_row, :n_dmus] = 1.0
             constraint_matrix[convexity_row, scale_column] = -1.0
 
-        variable_bounds: list[tuple[float | None, float | None]] = [(0.0, None)] * n_variables
-        # 此类 LP 约束少、规模小；实测关闭 presolve 明显更快且结果一致
-        solution = linprog(objective_coefficients, A_eq=constraint_matrix, b_eq=constraint_rhs,
-                           bounds=variable_bounds, method="highs",
-                           options={"presolve": False})
-        if not solution.success:
-            raise RuntimeError(
-                f"标准 SBM 求解失败（第 {dmu_index + 1} 个 DMU）: {solution.message}"
-            )
+        # 此类线性规划问题约束少、规模小；实测关闭 presolve 明显更快且结果一致
+        solution = solve_linear_program(
+            objective_coefficients,
+            equality_matrix=constraint_matrix, equality_rhs=constraint_rhs,
+            error_context=f"标准 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
+        )
 
         scaling_factor = solution.x[scale_column]
         if scaling_factor <= MIN_SCALING_FACTOR:
@@ -913,32 +495,14 @@ class SBMModel:
             equality_matrix[1, lambda_start_column:scale_column] = 1.0
             equality_matrix[1, scale_column] = -1.0
 
-        variable_bounds: list[tuple[float | None, float | None]] = [(0.0, None)] * n_variables
-        # 此类 LP 约束少、规模小；实测关闭 presolve 明显更快且结果一致
-        solution = linprog(objective_coefficients, A_ub=inequality_matrix, b_ub=inequality_rhs,
-                           A_eq=equality_matrix, b_eq=equality_rhs,
-                           bounds=variable_bounds, method="highs",
-                           options={"presolve": False})
-        if not solution.success:
-            raise RuntimeError(
-                f"超效率 SBM 求解失败（第 {dmu_index + 1} 个 DMU）: {solution.message}"
-            )
+        # 此类线性规划问题约束少、规模小；实测关闭 presolve 明显更快且结果一致
+        solution = solve_linear_program(
+            objective_coefficients,
+            inequality_matrix=inequality_matrix, inequality_rhs=inequality_rhs,
+            equality_matrix=equality_matrix, equality_rhs=equality_rhs,
+            error_context=f"超效率 SBM 求解失败（第 {dmu_index + 1} 个 DMU）",
+        )
         return float(solution.fun)
-
-    @staticmethod
-    def _assign_ranks_with_ties(scores: np.ndarray) -> np.ndarray:
-        """竞赛排名：得分高者名次靠前，并列取最小名次。
-
-        参数:
-            scores: 最终得分
-        返回:
-            与 scores 等长的整数名次数组
-        """
-        rounded_scores = np.round(np.asarray(scores, dtype=float), SCORE_DECIMALS)
-        ranks = np.empty(rounded_scores.size, dtype=int)
-        for index in range(rounded_scores.size):
-            ranks[index] = 1 + int(np.count_nonzero(rounded_scores > rounded_scores[index]))
-        return ranks
 
 
 @dataclass
@@ -1014,22 +578,7 @@ class CommandLineApplication:
                 "  python super_sbm.py --demo --returns-to-scale vrs\n"
             ),
         )
-        argument_parser.add_argument("data_file", nargs="?", default=None,
-                                     help="数据文件路径（.csv/.xlsx/.xlsm）；缺省用 DATA_FILE")
-        argument_parser.add_argument("--sheet", default=None,
-                                     help="Excel 工作表名或序号；缺省用 EXCEL_SHEET")
-        argument_parser.add_argument("--dmu-columns", "--dmu-cols", nargs="+", metavar="列名",
-                                     default=None,
-                                     help="DMU 标识列（可多列）；缺省用 DMU_COLUMNS")
-        argument_parser.add_argument("--input-columns", "--inputs", nargs="+", metavar="列名",
-                                     default=None,
-                                     help="投入指标列；缺省用 INPUT_COLUMNS")
-        argument_parser.add_argument("--desirable-output-columns", "--outputs",
-                                     nargs="+", metavar="列名", default=None,
-                                     help="期望产出列；缺省用 DESIRABLE_OUTPUT_COLUMNS")
-        argument_parser.add_argument("--undesirable-output-columns", "--bad-outputs",
-                                     nargs="+", metavar="列名", default=None,
-                                     help="非期望产出列；缺省用 UNDESIRABLE_OUTPUT_COLUMNS（可为空）")
+        DATA_COMMAND_LINE.add_arguments(argument_parser)
         argument_parser.add_argument("--returns-to-scale", "--rts",
                                      choices=("crs", "vrs"), default=None,
                                      help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
@@ -1038,9 +587,6 @@ class CommandLineApplication:
                                      help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
         argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
                                      help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        argument_parser.add_argument("--result-file", "--out", metavar="文件", default=None,
-                                     help="将完整结果写入 CSV；缺省用 RESULT_FILE")
-        argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
         return argument_parser
 
     @classmethod
@@ -1062,88 +608,16 @@ class CommandLineApplication:
         efficiency_tolerance = (
             arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        result_file = (
-            arguments.result_file if arguments.result_file is not None else RESULT_FILE
-        )
-
-        if arguments.demo:
-            column_names = ColumnNames(
-                dmu_columns=(),
-                input_columns=("资本投入", "劳动投入"),
-                desirable_output_columns=("GDP", "财政收入"),
-                undesirable_output_columns=("工业废水排放量",),
-            )
-            return PreparedRun(
-                data=DEAData.demo(),
-                column_names=column_names,
-                returns_to_scale=returns_to_scale,
-                score_mode=score_mode,
-                efficiency_tolerance=efficiency_tolerance,
-                result_file=result_file,
-                source_description="内置示例（4 城市 × 3 年面板）",
-            )
-
-        data_file = arguments.data_file or DATA_FILE
-        if not data_file:
-            raise ValueError("未设置数据文件：请修改文件顶部的 DATA_FILE，或使用 --demo")
-        data_file = cls._locate_data_file(data_file)
-        sheet_selector = arguments.sheet if arguments.sheet is not None else EXCEL_SHEET
-        column_names = ColumnNames(
-            dmu_columns=tuple(
-                arguments.dmu_columns if arguments.dmu_columns is not None
-                else DMU_COLUMNS
-            ),
-            input_columns=tuple(
-                arguments.input_columns if arguments.input_columns is not None
-                else INPUT_COLUMNS
-            ),
-            desirable_output_columns=tuple(
-                arguments.desirable_output_columns
-                if arguments.desirable_output_columns is not None
-                else DESIRABLE_OUTPUT_COLUMNS
-            ),
-            undesirable_output_columns=tuple(
-                arguments.undesirable_output_columns
-                if arguments.undesirable_output_columns is not None
-                else UNDESIRABLE_OUTPUT_COLUMNS
-            ),
-        )
-        data = DEAData.from_file(data_file, sheet_selector, column_names)
-        source_description = (
-            f"{data_file}（工作表: {sheet_selector}）"
-            if data_file.lower().endswith((".xlsx", ".xlsm")) else data_file
-        )
+        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
         return PreparedRun(
-            data=data,
-            column_names=column_names,
+            data=prepared_data.data,
+            column_names=prepared_data.column_names,
             returns_to_scale=returns_to_scale,
             score_mode=score_mode,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=result_file,
-            source_description=source_description,
+            result_file=prepared_data.result_file,
+            source_description=prepared_data.source_description,
         )
-
-    @staticmethod
-    def _locate_data_file(data_file: str) -> str:
-        """定位数据文件路径。
-
-        参数:
-            data_file: 用户配置或命令行给出的路径
-        返回:
-            可读取的文件路径；找不到时抛出带操作提示的 ValueError
-        """
-        if not os.path.isabs(data_file) and not os.path.exists(data_file):
-            alternative_path = os.path.join(
-                os.path.dirname(os.path.abspath(__file__)), data_file
-            )
-            if os.path.exists(alternative_path):
-                data_file = alternative_path
-        if not os.path.exists(data_file):
-            raise ValueError(
-                f"数据文件不存在: {data_file}\n"
-                "请修改文件顶部的 DATA_FILE 配置，或先用 --demo 查看内置示例"
-            )
-        return data_file
 
 
 if __name__ == "__main__":
