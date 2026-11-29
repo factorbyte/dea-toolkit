@@ -203,7 +203,20 @@ class UndesirableSBMModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> UndesirableSBMResult:
-        """求解全部 DMU 的严格非期望产出 SBM。"""
+        """求解全部 DMU 的严格非期望产出 SBM。
+
+        处理逻辑：逐个 DMU 用 Charnes-Cooper 变换后的 LP 求标准 SBM-Undesirable
+        得分、松弛、有效标记与排名。
+
+        参数:
+            data: 已完成 IO 校验且至少含一个非期望产出的 DEAData。
+
+        返回:
+            UndesirableSBMResult。
+
+        副作用:
+            无；共求解 n 个线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         n_inputs = data.input_matrix.shape[0]
         n_desirable_outputs = data.desirable_output_matrix.shape[0]

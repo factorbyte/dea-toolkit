@@ -100,6 +100,18 @@ class PanelStructure:
     undesirable_output_matrices: list[np.ndarray]
 
 
+@dataclass(frozen=True)
+class DistanceContext:
+    """参考期矩阵与被评价点向量，供距离函数使用。"""
+
+    reference_inputs: np.ndarray
+    reference_outputs: np.ndarray
+    reference_bad_outputs: np.ndarray
+    point_inputs: np.ndarray
+    point_outputs: np.ndarray
+    point_bad_outputs: np.ndarray
+
+
 @dataclass
 class MalmquistResult:
     """Malmquist / ML 指数结果。"""
@@ -163,7 +175,9 @@ class MalmquistResult:
             f"期望产出[{'、'.join(column_names.desirable_output_columns)}] | "
             f"非期望产出[{'、'.join(column_names.undesirable_output_columns) or '无'}]"
         )
-        report_lines.append(f"实体数: {len(set(self.entities))} | 期段数: {len(self.malmquist)}")
+        report_lines.append(
+            f"实体数: {len(set(self.entities))} | 指数记录数: {len(self.malmquist)}"
+        )
         report_lines.append("")
 
         table_rows = []
@@ -231,7 +245,20 @@ class MalmquistModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> MalmquistResult:
-        """计算所有实体从 t 到 t+1 的相邻期指数。"""
+        """计算所有实体从 t 到 t+1 的相邻期指数。
+
+        处理逻辑：校验平衡面板 → 按期别整理矩阵 → 对每个实体-期段计算四个
+        距离函数 → 汇总 M/ML、EC、TC。
+
+        参数:
+            data: 含期别/实体元数据的平衡面板 DEAData。
+
+        返回:
+            MalmquistResult；不可行的实体-期段在 valid_mask 中标记为 False。
+
+        副作用:
+            无；每个实体-期段求解 4 个线性规划。
+        """
         panel = self._build_panel(data)
         if len(panel.periods) < 2:
             raise ValueError("Malmquist 至少需要 2 个期别")
@@ -317,22 +344,17 @@ class MalmquistModel:
         """计算标准 Malmquist 的 M、EC、TC。"""
         t0 = period_index
         t1 = period_index + 1
-        x0 = panel.input_matrices[t0][:, entity_index]
-        y0 = panel.desirable_output_matrices[t0][:, entity_index]
-        x1 = panel.input_matrices[t1][:, entity_index]
-        y1 = panel.desirable_output_matrices[t1][:, entity_index]
-
         d_tt = self._output_distance(
-            panel.input_matrices[t0], panel.desirable_output_matrices[t0], x0, y0
+            self._distance_context(panel, t0, t0, entity_index)
         )
         d_tt1 = self._output_distance(
-            panel.input_matrices[t0], panel.desirable_output_matrices[t0], x1, y1
+            self._distance_context(panel, t0, t1, entity_index)
         )
         d_t1t = self._output_distance(
-            panel.input_matrices[t1], panel.desirable_output_matrices[t1], x0, y0
+            self._distance_context(panel, t1, t0, entity_index)
         )
         d_t1t1 = self._output_distance(
-            panel.input_matrices[t1], panel.desirable_output_matrices[t1], x1, y1
+            self._distance_context(panel, t1, t1, entity_index)
         )
         distances = [d_tt, d_tt1, d_t1t, d_t1t1]
         if any(value is None or value <= 0 for value in distances):
@@ -347,28 +369,17 @@ class MalmquistModel:
         """计算 Malmquist-Luenberger 的 ML、MLECH、MLTCH。"""
         t0 = period_index
         t1 = period_index + 1
-        x0 = panel.input_matrices[t0][:, entity_index]
-        y0 = panel.desirable_output_matrices[t0][:, entity_index]
-        b0 = panel.undesirable_output_matrices[t0][:, entity_index]
-        x1 = panel.input_matrices[t1][:, entity_index]
-        y1 = panel.desirable_output_matrices[t1][:, entity_index]
-        b1 = panel.undesirable_output_matrices[t1][:, entity_index]
-
         dtt = self._directional_distance(
-            panel.input_matrices[t0], panel.desirable_output_matrices[t0],
-            panel.undesirable_output_matrices[t0], x0, y0, b0,
+            self._distance_context(panel, t0, t0, entity_index)
         )
         dtt1 = self._directional_distance(
-            panel.input_matrices[t0], panel.desirable_output_matrices[t0],
-            panel.undesirable_output_matrices[t0], x1, y1, b1,
+            self._distance_context(panel, t0, t1, entity_index)
         )
         dt1t = self._directional_distance(
-            panel.input_matrices[t1], panel.desirable_output_matrices[t1],
-            panel.undesirable_output_matrices[t1], x0, y0, b0,
+            self._distance_context(panel, t1, t0, entity_index)
         )
         dt1t1 = self._directional_distance(
-            panel.input_matrices[t1], panel.desirable_output_matrices[t1],
-            panel.undesirable_output_matrices[t1], x1, y1, b1,
+            self._distance_context(panel, t1, t1, entity_index)
         )
         distances = [dtt, dtt1, dt1t, dt1t1]
         if any(value is None for value in distances):
@@ -380,26 +391,24 @@ class MalmquistModel:
         technical_change = float(malmquist / efficiency_change) if efficiency_change > 0 else np.nan
         return malmquist, efficiency_change, technical_change
 
-    def _radial_constraints(self, reference_inputs: np.ndarray,
-                            reference_outputs: np.ndarray, n_reference_dmus: int,
-                            n_inputs: int, n_outputs: int, n_variables: int,
-                            last_column: int, x: np.ndarray, y: np.ndarray,
-                            n_constraints: int) -> tuple[np.ndarray, np.ndarray]:
-        """构造输出扩张 LP 的上界约束。"""
-        inequality_matrix = np.zeros((n_constraints, n_variables))
-        inequality_rhs = np.zeros(n_constraints)
-        inequality_matrix[:n_inputs, :n_reference_dmus] = reference_inputs
-        inequality_rhs[:n_inputs] = x
-        output_rows = slice(n_inputs, n_inputs + n_outputs)
-        inequality_matrix[output_rows, :n_reference_dmus] = -reference_outputs
-        inequality_matrix[output_rows, last_column] = y
-        inequality_rhs[output_rows] = 0.0
-        return inequality_matrix, inequality_rhs
+    def _distance_context(self, panel: PanelStructure, reference_period: int,
+                          point_period: int, entity_index: int) -> DistanceContext:
+        """构造参考期矩阵与被评价点向量。"""
+        return DistanceContext(
+            reference_inputs=panel.input_matrices[reference_period],
+            reference_outputs=panel.desirable_output_matrices[reference_period],
+            reference_bad_outputs=panel.undesirable_output_matrices[reference_period],
+            point_inputs=panel.input_matrices[point_period][:, entity_index],
+            point_outputs=panel.desirable_output_matrices[point_period][:, entity_index],
+            point_bad_outputs=panel.undesirable_output_matrices[point_period][:, entity_index],
+        )
 
-    def _output_distance(self, reference_inputs: np.ndarray,
-                         reference_outputs: np.ndarray,
-                         x: np.ndarray, y: np.ndarray) -> float | None:
+    def _output_distance(self, context: DistanceContext) -> float | None:
         """构造输出距离函数 D_o = 1/φ。"""
+        reference_inputs = context.reference_inputs
+        reference_outputs = context.reference_outputs
+        x = context.point_inputs
+        y = context.point_outputs
         n_inputs = reference_inputs.shape[0]
         n_outputs = reference_outputs.shape[0]
         n_reference_dmus = reference_inputs.shape[1]
@@ -407,11 +416,17 @@ class MalmquistModel:
         phi_column = n_reference_dmus
         objective_coefficients = np.zeros(n_variables)
         objective_coefficients[phi_column] = -1.0
-        inequality_matrix, inequality_rhs = self._radial_constraints(
-            reference_inputs, reference_outputs, n_reference_dmus,
-            n_inputs, n_outputs, n_variables, phi_column, x, y,
-            n_inputs + n_outputs,
-        )
+
+        n_constraints = n_inputs + n_outputs
+        inequality_matrix = np.zeros((n_constraints, n_variables))
+        inequality_rhs = np.zeros(n_constraints)
+        inequality_matrix[:n_inputs, :n_reference_dmus] = reference_inputs
+        inequality_rhs[:n_inputs] = x
+        output_rows = slice(n_inputs, n_inputs + n_outputs)
+        inequality_matrix[output_rows, :n_reference_dmus] = -reference_outputs
+        inequality_matrix[output_rows, phi_column] = y
+        inequality_rhs[output_rows] = 0.0
+
         equality_matrix, equality_rhs = self._convexity_constraint(n_variables, n_reference_dmus)
         solution = solve_linear_program(
             objective_coefficients,
@@ -427,12 +442,14 @@ class MalmquistModel:
             return None
         return 1.0 / phi
 
-    def _directional_distance(self, reference_inputs: np.ndarray,
-                              reference_outputs: np.ndarray,
-                              reference_bad_outputs: np.ndarray,
-                              x: np.ndarray, y: np.ndarray, b: np.ndarray
-                              ) -> float | None:
+    def _directional_distance(self, context: DistanceContext) -> float | None:
         """构造方向 g=(y,-b) 的 DDF β。"""
+        reference_inputs = context.reference_inputs
+        reference_outputs = context.reference_outputs
+        reference_bad_outputs = context.reference_bad_outputs
+        x = context.point_inputs
+        y = context.point_outputs
+        b = context.point_bad_outputs
         n_inputs = reference_inputs.shape[0]
         n_outputs = reference_outputs.shape[0]
         n_bad_outputs = reference_bad_outputs.shape[0]

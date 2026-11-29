@@ -191,7 +191,20 @@ class WeakDisposabilityDDFModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> WeakDisposabilityDDFResult:
-        """求解全部 DMU 的弱可处置性 DDF。"""
+        """求解全部 DMU 的弱可处置性 DDF。
+
+        处理逻辑：逐个 DMU 求解方向 g=(x_o, y_o, b_o) 的 DDF LP，
+        非期望产出使用等式弱可处置约束，汇总 β、排名与投影松弛。
+
+        参数:
+            data: 已完成 IO 校验且至少含一个非期望产出的 DEAData。
+
+        返回:
+            WeakDisposabilityDDFResult。
+
+        副作用:
+            无；共求解 n 个线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         if data.undesirable_output_matrix.shape[0] == 0:
             raise ValueError("弱可处置性 DDF 至少需要 1 个非期望产出列")

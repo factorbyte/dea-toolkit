@@ -254,7 +254,7 @@ python malmquist_index.py --demo --index ml --returns-to-scale crs
 python -m unittest discover -s tests -v
 ```
 
-当前共 101 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
+当前共 102 项测试。`tests/golden/` 保存 `super_sbm.py` 的既有输出基线；只有确认输出应当变化时，才手动运行 `python tests/generate_goldens.py` 更新基线。
 
 ## 数据示例
 

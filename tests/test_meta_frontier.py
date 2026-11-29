@@ -42,6 +42,16 @@ class MetaFrontierTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             MetaFrontierModel().solve(data)
 
+    def test_requires_group_for_every_dmu(self):
+        data = DEAData(
+            ["A", "B"],
+            np.array([[1.0, 2.0]]),
+            np.array([[1.0, 2.0]]),
+            groups=["A", ""],
+        )
+        with self.assertRaises(ValueError):
+            MetaFrontierModel().solve(data)
+
     def test_records(self):
         result = MetaFrontierModel("crs").solve(make_data())
         record = result.to_records()[0]

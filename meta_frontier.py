@@ -187,9 +187,22 @@ class MetaFrontierModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> MetaFrontierResult:
-        """计算组前沿、共同前沿与技术落差比。"""
-        if not any(data.groups):
-            raise ValueError("共同前沿需要分组元数据（GROUP_COLUMN）")
+        """计算组前沿、共同前沿与技术落差比。
+
+        处理逻辑：对每个 DMU 分别以本组 DMU 与全部 DMU 为参考集求投入导向
+        径向效率 → 计算 TGR = 共同前沿效率 / 组前沿效率 → 排名。
+
+        参数:
+            data: 已完成 IO 校验且每个 DMU 都有非空分组的 DEAData。
+
+        返回:
+            MetaFrontierResult。
+
+        副作用:
+            无；每个 DMU 求解 2 个线性规划。
+        """
+        if any(not group for group in data.groups):
+            raise ValueError("共同前沿需要每个 DMU 都有非空分组（GROUP_COLUMN）")
         n_undesirable = data.undesirable_output_matrix.shape[0]
         model_inputs = (
             np.vstack([data.input_matrix, data.undesirable_output_matrix])
