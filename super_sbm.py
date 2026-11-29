@@ -246,6 +246,14 @@ class SBMResult:
         return "\n".join(report_lines)
 
 
+@dataclass(frozen=True)
+class SBMWeights:
+    """加权 SBM 的投入块与期望产出权重。"""
+
+    input_weights: Sequence[float] | None = None
+    output_weights: Sequence[float] | None = None
+
+
 class SBMModel:
     """标准 SBM（Tone 2001）与超效率 SBM（Tone 2002）求解器（非导向）。
 
@@ -253,14 +261,12 @@ class SBMModel:
         returns_to_scale: "crs"（规模报酬不变）或 "vrs"（规模报酬可变）
         score_mode: "super"（有效前沿取值可超过 1）或 "standard"（最大为 1）
         efficiency_tolerance: 判定 DMU 是否有效的容差
-        input_weights: 投入块权重（顺序为投入 + 非期望产出）；None 表示等权
-        output_weights: 期望产出权重；None 表示等权
+        weights: 加权 SBM 的投入块与期望产出权重；None 表示等权
     """
 
     def __init__(self, returns_to_scale: str = "crs", score_mode: str = "super",
                  efficiency_tolerance: float = EFFICIENCY_TOLERANCE,
-                 input_weights: Sequence[float] | None = None,
-                 output_weights: Sequence[float] | None = None) -> None:
+                 weights: SBMWeights | None = None) -> None:
         returns_to_scale = returns_to_scale.lower()
         score_mode = score_mode.lower()
         if returns_to_scale not in ("crs", "vrs"):
@@ -269,14 +275,18 @@ class SBMModel:
             raise ValueError("score_mode 只能取 'super' 或 'standard'")
         if efficiency_tolerance <= 0:
             raise ValueError("efficiency_tolerance 必须为正数")
+        weights = weights if weights is not None else SBMWeights()
         self.returns_to_scale = returns_to_scale
         self.score_mode = score_mode
         self.efficiency_tolerance = float(efficiency_tolerance)
+        self.weights = weights
         self.input_weights = (
-            None if input_weights is None else np.asarray(input_weights, dtype=float).ravel()
+            None if weights.input_weights is None
+            else np.asarray(weights.input_weights, dtype=float).ravel()
         )
         self.output_weights = (
-            None if output_weights is None else np.asarray(output_weights, dtype=float).ravel()
+            None if weights.output_weights is None
+            else np.asarray(weights.output_weights, dtype=float).ravel()
         )
 
     def solve(self, data: DEAData) -> SBMResult:
@@ -615,8 +625,10 @@ class CommandLineApplication:
                 returns_to_scale=prepared_run.returns_to_scale,
                 score_mode=prepared_run.score_mode,
                 efficiency_tolerance=prepared_run.efficiency_tolerance,
-                input_weights=prepared_run.input_weights,
-                output_weights=prepared_run.output_weights,
+                weights=SBMWeights(
+                    input_weights=prepared_run.input_weights,
+                    output_weights=prepared_run.output_weights,
+                ),
             )
             result = model.solve(prepared_run.data)
         except (ValueError, RuntimeError) as exc:

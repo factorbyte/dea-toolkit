@@ -6,7 +6,7 @@ import unittest
 
 import numpy as np
 
-from bootstrap_dea import BootstrapDEAModel
+from bootstrap_dea import BootstrapDEAModel, BootstrapSettings
 from dea_core import DEAData
 from radial_models import RadialModel
 
@@ -16,7 +16,7 @@ class BootstrapDEATest(unittest.TestCase):
     def setUpClass(cls):
         cls.data = DEAData.demo()
         cls.result = BootstrapDEAModel(
-            repetitions=10, random_seed=7
+            BootstrapSettings(repetitions=10, random_seed=7)
         ).solve(cls.data)
 
     def test_original_scores_match_radial_model(self):
@@ -27,7 +27,7 @@ class BootstrapDEATest(unittest.TestCase):
 
     def test_reproducible_with_same_seed(self):
         repeated = BootstrapDEAModel(
-            repetitions=10, random_seed=7
+            BootstrapSettings(repetitions=10, random_seed=7)
         ).solve(self.data)
         np.testing.assert_allclose(
             self.result.bootstrap_means, repeated.bootstrap_means, atol=1e-12
@@ -59,7 +59,9 @@ class BootstrapDEATest(unittest.TestCase):
 
     def test_zero_bandwidth_uses_empirical_bootstrap(self):
         result = BootstrapDEAModel(
-            repetitions=5, random_seed=1, smoothing_bandwidth=0.0
+            BootstrapSettings(
+                repetitions=5, random_seed=1, smoothing_bandwidth=0.0
+            )
         ).solve(self.data)
         self.assertEqual(result.smoothing_bandwidth, 0.0)
         self.assertTrue(any("不平滑" in note for note in result.notes))
@@ -72,20 +74,21 @@ class BootstrapDEATest(unittest.TestCase):
 class ValidationTest(unittest.TestCase):
     def test_invalid_repetitions(self):
         with self.assertRaises(ValueError):
-            BootstrapDEAModel(repetitions=0)
+            BootstrapDEAModel(BootstrapSettings(repetitions=0))
 
     def test_invalid_confidence_level(self):
         with self.assertRaises(ValueError):
-            BootstrapDEAModel(confidence_level=1.0)
+            BootstrapDEAModel(BootstrapSettings(confidence_level=1.0))
 
     def test_negative_bandwidth(self):
         with self.assertRaises(ValueError):
-            BootstrapDEAModel(smoothing_bandwidth=-0.1)
+            BootstrapDEAModel(BootstrapSettings(smoothing_bandwidth=-0.1))
 
     def test_requires_at_least_two_dmus(self):
         data = DEAData(["A"], np.array([[1.0]]), np.array([[1.0]]))
+        settings = BootstrapSettings(repetitions=2)
         with self.assertRaises(ValueError):
-            BootstrapDEAModel(repetitions=2).solve(data)
+            BootstrapDEAModel(settings).solve(data)
 
 
 if __name__ == "__main__":

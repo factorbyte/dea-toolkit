@@ -249,7 +249,20 @@ class SlackSumModel:
         self.efficiency_tolerance = float(efficiency_tolerance)
 
     def solve(self, data: DEAData) -> SlackSumResult:
-        """求解全部 DMU 的 Additive 或 RAM 模型。"""
+        """求解全部 DMU 的 Additive 或 RAM 模型。
+
+        处理逻辑：把非期望产出并入投入块 → 构造 Additive 等权或 RAM 极差权重 →
+        逐个 DMU 求解加权松弛和 LP → 汇总目标值/得分、排名与松弛。
+
+        参数:
+            data: 已完成 IO 校验的 DEAData。
+
+        返回:
+            SlackSumResult，包含主指标、次指标（RAM）、有效标记、排名与松弛。
+
+        副作用:
+            无；共求解 n 个线性规划。
+        """
         n_dmus = data.input_matrix.shape[1]
         n_inputs = data.input_matrix.shape[0]
         n_desirable_outputs = data.desirable_output_matrix.shape[0]
@@ -337,8 +350,8 @@ class SlackSumModel:
                 notes,
             )
 
-        input_weights, active_input = self._range_weights(model_inputs, "投入块")
-        output_weights, active_output = self._range_weights(desirable_outputs, "期望产出")
+        input_weights, active_input = self._range_weights(model_inputs)
+        output_weights, active_output = self._range_weights(desirable_outputs)
         active_indicator_count = int(np.count_nonzero(active_input)
                                       + np.count_nonzero(active_output))
         if active_indicator_count == 0:
@@ -348,14 +361,22 @@ class SlackSumModel:
         return input_weights, output_weights, active_indicator_count, notes
 
     @staticmethod
-    def _range_weights(matrix: np.ndarray, label: str) -> tuple[np.ndarray, np.ndarray]:
-        """按极差倒数构造 RAM 权重，极差为 0 的指标权重为 0。"""
+    def _range_weights(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """按极差倒数构造 RAM 权重，极差为 0 的指标权重为 0。
+
+        参数:
+            matrix: (指标数, DMU 数) 的指标矩阵。
+
+        返回:
+            (权重, 有效掩码)；整组极差为 0 时权重全为 0，由调用方判断是否还有有效指标。
+
+        副作用:
+            无。
+        """
         ranges = matrix.max(axis=1) - matrix.min(axis=1)
         active = ranges > 0
         weights = np.zeros(ranges.shape[0])
         weights[active] = 1.0 / ranges[active]
-        if not np.any(active):
-            raise ValueError(f"{label}所有指标极差均为 0")
         return weights, active
 
     def _solve_slack_sum(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray,
