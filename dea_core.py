@@ -38,6 +38,8 @@ class ColumnNames:
     period_column: str | None = None
     entity_columns: tuple[str, ...] = ()
     group_column: str | None = None
+    good_carry_over_columns: tuple[str, ...] = ()
+    bad_carry_over_columns: tuple[str, ...] = ()
 
 
 DEMO_COLUMN_NAMES = ColumnNames(
@@ -48,6 +50,7 @@ DEMO_COLUMN_NAMES = ColumnNames(
     period_column="年份",
     entity_columns=("城市代码",),
     group_column="区域",
+    good_carry_over_columns=("资本存量",),
 )
 
 
@@ -62,6 +65,8 @@ class DEAData:
         periods: 每个 DMU 的期别（未配置时为空字符串）
         entities: 每个 DMU 的实体标识（未配置时为空字符串）
         groups: 每个 DMU 的分组（未配置时为空字符串）
+        good_carry_over_matrix: (c, n) 好结转变量；没有时为 (0, n)
+        bad_carry_over_matrix: (c, n) 坏结转变量；没有时为 (0, n)
     """
 
     def __init__(self, dmu_names: Sequence[str] | None, input_matrix: ArrayLike,
@@ -69,8 +74,10 @@ class DEAData:
                  undesirable_output_matrix: ArrayLike | None = None,
                  periods: Sequence[str] | None = None,
                  entities: Sequence[str] | None = None,
-                 groups: Sequence[str] | None = None) -> None:
-        """构造并校验数据；所有指标须为正数。
+                 groups: Sequence[str] | None = None,
+                 good_carry_over_matrix: ArrayLike | None = None,
+                 bad_carry_over_matrix: ArrayLike | None = None) -> None:
+        """构造并校验数据；所有指标须为正数，carry-over 允许 0。
 
         参数:
             dmu_names: 长度 n 的 DMU 名称序列，None 时自动生成
@@ -80,6 +87,8 @@ class DEAData:
             periods: 每个 DMU 的期别；None 时填充空字符串
             entities: 每个 DMU 的实体标识；None 时填充空字符串
             groups: 每个 DMU 的分组；None 时填充空字符串
+            good_carry_over_matrix: (c, n) 好结转变量，可为 None 或空
+            bad_carry_over_matrix: (c, n) 坏结转变量，可为 None 或空
         异常:
             ValueError：形状不一致、非正数、NaN/Inf、名称重复或为空
         """
@@ -108,6 +117,12 @@ class DEAData:
         self.periods = self._validate_labels(periods, n_dmus, "期别")
         self.entities = self._validate_labels(entities, n_dmus, "实体")
         self.groups = self._validate_labels(groups, n_dmus, "分组")
+        self.good_carry_over_matrix = self._validate_carry_over_matrix(
+            good_carry_over_matrix, "好结转变量", n_dmus
+        )
+        self.bad_carry_over_matrix = self._validate_carry_over_matrix(
+            bad_carry_over_matrix, "坏结转变量", n_dmus
+        )
 
     @classmethod
     def from_file(cls, path: str, sheet_selector: int | str | None,
@@ -126,12 +141,15 @@ class DEAData:
         raw_rows = cls._read_rows(path, sheet_selector)
         column_titles, data_rows = cls._normalize_table(raw_rows)
         (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
-         periods, entities, groups) = cls._parse_table(
+         periods, entities, groups, good_carry_over_matrix,
+         bad_carry_over_matrix) = cls._parse_table(
             column_titles, data_rows, column_names
         )
         return cls(
             dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
             periods=periods, entities=entities, groups=groups,
+            good_carry_over_matrix=good_carry_over_matrix,
+            bad_carry_over_matrix=bad_carry_over_matrix,
         )
 
     @classmethod
@@ -142,18 +160,18 @@ class DEAData:
             DEAData（2 投入、2 期望产出、1 非期望产出）
         """
         demo_rows = [
-            ("110000", 2021, 800, 600, 1000, 300, 120),
-            ("110000", 2022, 850, 620, 1080, 320, 110),
-            ("110000", 2023, 900, 650, 1170, 345, 100),
-            ("120000", 2021, 500, 400, 600, 180, 150),
-            ("120000", 2022, 520, 420, 640, 190, 140),
-            ("120000", 2023, 550, 440, 690, 205, 130),
-            ("310000", 2021, 780, 700, 950, 340, 130),
-            ("310000", 2022, 820, 730, 1020, 360, 115),
-            ("310000", 2023, 870, 760, 1100, 385, 105),
-            ("440100", 2021, 650, 520, 720, 230, 170),
-            ("440100", 2022, 690, 545, 780, 250, 160),
-            ("440100", 2023, 730, 570, 840, 270, 150),
+            ("110000", 2021, 800, 600, 1000, 300, 120, 3000),
+            ("110000", 2022, 850, 620, 1080, 320, 110, 3150),
+            ("110000", 2023, 900, 650, 1170, 345, 100, 3300),
+            ("120000", 2021, 500, 400, 600, 180, 150, 1800),
+            ("120000", 2022, 520, 420, 640, 190, 140, 1900),
+            ("120000", 2023, 550, 440, 690, 205, 130, 2000),
+            ("310000", 2021, 780, 700, 950, 340, 130, 2900),
+            ("310000", 2022, 820, 730, 1020, 360, 115, 3050),
+            ("310000", 2023, 870, 760, 1100, 385, 105, 3200),
+            ("440100", 2021, 650, 520, 720, 230, 170, 2400),
+            ("440100", 2022, 690, 545, 780, 250, 160, 2550),
+            ("440100", 2023, 730, 570, 840, 270, 150, 2700),
         ]
         dmu_names = [f"{city_code}-{year}" for city_code, year, *_ in demo_rows]
         periods = [str(row[1]) for row in demo_rows]
@@ -167,9 +185,13 @@ class DEAData:
         undesirable_output_matrix = np.array(
             [[row[6]] for row in demo_rows], dtype=float
         ).T
+        good_carry_over_matrix = np.array(
+            [[row[7]] for row in demo_rows], dtype=float
+        ).T
         return cls(
             dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
             periods=periods, entities=entities, groups=groups,
+            good_carry_over_matrix=good_carry_over_matrix,
         )
 
     @classmethod
@@ -286,7 +308,7 @@ class DEAData:
     def _parse_table(column_titles: list[str], data_rows: list[list[str]],
                      column_names: ColumnNames) -> tuple[
                          list[str], np.ndarray, np.ndarray, np.ndarray,
-                         list[str], list[str], list[str]]:
+                         list[str], list[str], list[str], np.ndarray, np.ndarray]:
         """校验列名并解析出 DMU 名称、三组矩阵与面板元数据。
 
         参数:
@@ -295,22 +317,26 @@ class DEAData:
             column_names: DMU 标识列、三组指标列与可选的期别/实体/分组列
         返回:
             (dmu_names, input_matrix, desirable_output_matrix, undesirable_output_matrix,
-             periods, entities, groups)；未配置非期望产出时矩阵形状为 (0, n)
+             periods, entities, groups, good_carry_over_matrix, bad_carry_over_matrix)；
+            未配置对应列时矩阵形状为 (0, n)
         """
         dmu_columns = list(column_names.dmu_columns)
         input_columns = list(column_names.input_columns)
         desirable_output_columns = list(column_names.desirable_output_columns)
         undesirable_output_columns = list(column_names.undesirable_output_columns)
+        good_carry_over_columns = list(column_names.good_carry_over_columns)
+        bad_carry_over_columns = list(column_names.bad_carry_over_columns)
         if not input_columns or not desirable_output_columns:
             raise ValueError(
                 "投入列（INPUT_COLUMNS）和期望产出列（DESIRABLE_OUTPUT_COLUMNS）不能为空"
             )
 
         indicator_columns = input_columns + desirable_output_columns + undesirable_output_columns
-        duplicate_columns = [name for name, count in Counter(indicator_columns).items() if count > 1]
+        data_columns = indicator_columns + good_carry_over_columns + bad_carry_over_columns
+        duplicate_columns = [name for name, count in Counter(data_columns).items() if count > 1]
         if duplicate_columns:
-            raise ValueError(f"投入/期望产出/非期望产出列名存在重复: {duplicate_columns}")
-        missing_columns = [name for name in indicator_columns if name not in column_titles]
+            raise ValueError(f"指标/结转列名存在重复: {duplicate_columns}")
+        missing_columns = [name for name in data_columns if name not in column_titles]
         if missing_columns:
             raise ValueError(f"数据中不存在列: {missing_columns}；可用列: {column_titles}")
 
@@ -328,18 +354,19 @@ class DEAData:
             raise ValueError(
                 f"期别/实体/分组列不存在: {missing_metadata_columns}；可用列: {column_titles}"
             )
-        overlap_metadata_columns = set(metadata_columns) & set(indicator_columns)
+        overlap_metadata_columns = set(metadata_columns) & set(data_columns)
         if overlap_metadata_columns:
-            raise ValueError(f"期别/实体/分组列不能与指标列重复: {sorted(overlap_metadata_columns)}")
+            raise ValueError(f"期别/实体/分组列不能与指标/结转列重复: "
+                             f"{sorted(overlap_metadata_columns)}")
 
         if dmu_columns:
             missing_dmu_columns = [name for name in dmu_columns if name not in column_titles]
             if missing_dmu_columns:
                 raise ValueError(f"DMU 标识列不存在: {missing_dmu_columns}；可用列: {column_titles}")
-            if set(dmu_columns) & set(indicator_columns):
-                raise ValueError("DMU 标识列不能与指标列重复")
+            if set(dmu_columns) & set(data_columns):
+                raise ValueError("DMU 标识列不能与指标/结转列重复")
             auto_generate_names = False
-        elif column_titles[0] not in indicator_columns:
+        elif column_titles[0] not in data_columns:
             dmu_columns = [column_titles[0]]
             auto_generate_names = False
         else:
@@ -347,6 +374,7 @@ class DEAData:
 
         column_positions = {name: position for position, name in enumerate(column_titles)}
         dmu_names, input_values, desirable_output_values, undesirable_output_values = [], [], [], []
+        good_carry_over_values, bad_carry_over_values = [], []
         periods, entities, groups = [], [], []
         for row_number, row in enumerate(data_rows, start=1):
             if len(row) < len(column_titles):
@@ -397,6 +425,14 @@ class DEAData:
                 DEAData._parse_number(row[column_positions[name]], name, row_number)
                 for name in undesirable_output_columns
             ])
+            good_carry_over_values.append([
+                DEAData._parse_number(row[column_positions[name]], name, row_number)
+                for name in good_carry_over_columns
+            ])
+            bad_carry_over_values.append([
+                DEAData._parse_number(row[column_positions[name]], name, row_number)
+                for name in bad_carry_over_columns
+            ])
 
         n_dmus = len(dmu_names)
         return (
@@ -408,6 +444,10 @@ class DEAData:
             periods,
             entities,
             groups,
+            (np.asarray(good_carry_over_values, dtype=float).T
+             if good_carry_over_columns else np.zeros((0, n_dmus))),
+            (np.asarray(bad_carry_over_values, dtype=float).T
+             if bad_carry_over_columns else np.zeros((0, n_dmus))),
         )
 
     @staticmethod
@@ -453,6 +493,31 @@ class DEAData:
         if len(cleaned_labels) != n_dmus:
             raise ValueError(f"{label}数量 ({len(cleaned_labels)}) 与数据列数 ({n_dmus}) 不一致")
         return cleaned_labels
+
+    @staticmethod
+    def _validate_carry_over_matrix(matrix_values: ArrayLike | None,
+                                    matrix_label: str, n_dmus: int) -> np.ndarray:
+        """校验结转变量矩阵：形状 (c, n)、有限、非负；None/空返回 (0, n)。
+
+        参数:
+            matrix_values: 外部传入的结转矩阵或 None
+            matrix_label: 用于错误信息的类别
+            n_dmus: DMU 数量
+        返回:
+            校验后的 float64 二维数组
+        """
+        if matrix_values is None or np.size(matrix_values) == 0:
+            return np.zeros((0, n_dmus))
+        matrix = np.asarray(matrix_values, dtype=float)
+        if matrix.ndim != 2 or matrix.shape[1] != n_dmus:
+            raise ValueError(
+                f"{matrix_label}矩阵形状必须为 (指标数, {n_dmus})"
+            )
+        if not np.isfinite(matrix).all():
+            raise ValueError(f"{matrix_label}矩阵包含 NaN 或 Inf")
+        if (matrix < 0).any():
+            raise ValueError(f"{matrix_label}不能为负数")
+        return matrix
 
     @staticmethod
     def _validate_matrix(matrix_values: ArrayLike, matrix_label: str) -> np.ndarray:
@@ -640,6 +705,8 @@ class DataSettings:
     period_column: str | None = None
     entity_columns: tuple[str, ...] = ()
     group_column: str | None = None
+    good_carry_over_columns: tuple[str, ...] = ()
+    bad_carry_over_columns: tuple[str, ...] = ()
     result_file: str | None = None
 
 
@@ -691,6 +758,12 @@ class DataCommandLine:
                                      help="实体标识列；缺省用 ENTITY_COLUMNS")
         argument_parser.add_argument("--group-column", metavar="列名", default=None,
                                      help="分组列；缺省用 GROUP_COLUMN")
+        argument_parser.add_argument("--good-carry-over-columns", nargs="+",
+                                     metavar="列名", default=None,
+                                     help="好结转变量列；缺省用 GOOD_CARRY_OVER_COLUMNS")
+        argument_parser.add_argument("--bad-carry-over-columns", nargs="+",
+                                     metavar="列名", default=None,
+                                     help="坏结转变量列；缺省用 BAD_CARRY_OVER_COLUMNS")
         argument_parser.add_argument("--result-file", "--out", metavar="文件", default=None,
                                      help="将完整结果写入 CSV；缺省用 RESULT_FILE")
         argument_parser.add_argument("--demo", action="store_true", help="使用内置面板示例数据")
@@ -752,6 +825,16 @@ class DataCommandLine:
             group_column=(
                 arguments.group_column if arguments.group_column is not None
                 else self.settings.group_column
+            ),
+            good_carry_over_columns=tuple(
+                arguments.good_carry_over_columns
+                if arguments.good_carry_over_columns is not None
+                else self.settings.good_carry_over_columns
+            ),
+            bad_carry_over_columns=tuple(
+                arguments.bad_carry_over_columns
+                if arguments.bad_carry_over_columns is not None
+                else self.settings.bad_carry_over_columns
             ),
         )
         data = DEAData.from_file(data_file, sheet_selector, column_names)
