@@ -14,34 +14,7 @@
 
 与 `directional_distance.py` 的强可处置版本不同：该脚本把非期望产出作为
 独立产出块处理，适合需要弱可处置性假设的环境效率分析。
-
-结构：
-  - 顶部【用户配置区】：数据路径、规模报酬与指标变量；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - WeakDisposabilityDDFModel  求解；
-  - WeakDisposabilityDDFResult 结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python weak_disposability_ddf.py              # 使用文件顶部配置区
-  python weak_disposability_ddf.py --demo       # 内置 4 城市 × 3 年示例
-  python weak_disposability_ddf.py 数据.xlsx --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -64,6 +37,19 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -173,15 +159,10 @@ class WeakDisposabilityDDFResult:
 
 
 class WeakDisposabilityDDFModel:
-    """弱可处置性 DDF 求解器。
-
-    参数:
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定 β = 0 的容差
-    """
+    """弱可处置性 DDF 求解器。"""
 
     def __init__(self, returns_to_scale: str = "crs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         returns_to_scale = returns_to_scale.lower()
         if returns_to_scale not in ("crs", "vrs"):
             raise ValueError("returns_to_scale 只能取 'crs' 或 'vrs'")
@@ -195,15 +176,6 @@ class WeakDisposabilityDDFModel:
 
         处理逻辑：逐个 DMU 求解方向 g=(x_o, y_o, b_o) 的 DDF LP，
         非期望产出使用等式弱可处置约束，汇总 β、排名与投影松弛。
-
-        参数:
-            data: 已完成 IO 校验且至少含一个非期望产出的 DEAData。
-
-        返回:
-            WeakDisposabilityDDFResult。
-
-        副作用:
-            无；共求解 n 个线性规划。
         """
         n_dmus = data.input_matrix.shape[1]
         if data.undesirable_output_matrix.shape[0] == 0:
@@ -239,13 +211,7 @@ class WeakDisposabilityDDFModel:
 
     def _solve_directional(self, data: DEAData, dmu_index: int
                            ) -> tuple[float, np.ndarray, np.ndarray]:
-        """求解第 dmu_index 个 DMU 的弱可处置性 DDF 线性规划。
-
-        返回:
-            (β, 投入松弛, 期望产出松弛)；非期望产出松弛由等式约束恒为 0。
-        副作用:
-            无；求解一个线性规划。
-        """
+        """求解第 dmu_index 个 DMU 的弱可处置性 DDF 线性规划。"""
         X = data.input_matrix
         Y = data.desirable_output_matrix
         B = data.undesirable_output_matrix
@@ -302,91 +268,59 @@ class WeakDisposabilityDDFModel:
         return beta, np.maximum(input_slacks, 0.0), np.maximum(good_slacks, 0.0)
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="弱可处置性方向距离函数（Weak Disposability DDF）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python weak_disposability_ddf.py\n"
+            "  python weak_disposability_ddf.py --demo --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定 β = 0 的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = WeakDisposabilityDDFModel(
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file, prepared_run.column_names)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="弱可处置性方向距离函数（Weak Disposability DDF）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python weak_disposability_ddf.py\n"
-                "  python weak_disposability_ddf.py --demo --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定 β = 0 的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = WeakDisposabilityDDFModel(
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file, prepared.column_names)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

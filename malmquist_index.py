@@ -19,38 +19,7 @@ Malmquist-Luenberger（Chung, Färe & Grosskopf 1997）：
     MLECH = (1+β^t_t)/(1+β^{t+1}_{t+1})
     MLTCH = ML / MLECH
   ML > 1 表示环境生产率提高。
-
-结构：
-  - 顶部【用户配置区】：数据路径、期别/实体列、指数类型与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - MalmquistModel   面板整理、距离函数与指数计算；
-  - MalmquistResult  结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python malmquist_index.py                    # 使用文件顶部配置区
-  python malmquist_index.py --demo             # 内置 4 城市 × 3 年示例
-  python malmquist_index.py 数据.xlsx --index malmquist --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-PERIOD_COLUMN = "年份"
-ENTITY_COLUMNS = ["城市代码"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
-
-INDEX_TYPE = "ml"            # "malmquist"=标准 Malmquist，"ml"=Malmquist-Luenberger
-FRONTIER_MODE = "adjacent"   # "adjacent"=相邻期前沿，"global"=全局前沿
-RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -73,6 +42,23 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+PERIOD_COLUMN = "年份"
+ENTITY_COLUMNS = ["城市代码"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]
+
+INDEX_TYPE = "ml"            # "malmquist"=标准 Malmquist，"ml"=Malmquist-Luenberger
+FRONTIER_MODE = "adjacent"   # "adjacent"=相邻期前沿，"global"=全局前沿
+RETURNS_TO_SCALE = "crs"     # "crs" 或 "vrs"
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -231,18 +217,11 @@ class MalmquistResult:
 
 
 class MalmquistModel:
-    """Malmquist / Malmquist-Luenberger 指数求解器。
-
-    参数:
-        index_type: "malmquist" 或 "ml"
-        returns_to_scale: "crs" 或 "vrs"
-        frontier_mode: "adjacent"（相邻期前沿）或 "global"（全局前沿）
-        efficiency_tolerance: 数值容差
-    """
+    """Malmquist / Malmquist-Luenberger 指数求解器。"""
 
     def __init__(self, index_type: str = "ml", returns_to_scale: str = "crs",
                  frontier_mode: str = "adjacent",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         index_type = index_type.lower()
         frontier_mode = frontier_mode.lower()
         returns_to_scale = returns_to_scale.lower()
@@ -264,15 +243,6 @@ class MalmquistModel:
 
         处理逻辑：校验平衡面板 → 按期别整理矩阵 → 对每个实体-期段计算四个
         距离函数 → 汇总 M/ML、EC、TC。
-
-        参数:
-            data: 含期别/实体元数据的平衡面板 DEAData。
-
-        返回:
-            MalmquistResult；不可行的实体-期段在 valid_mask 中标记为 False。
-
-        副作用:
-            无；每个实体-期段求解 4 个线性规划。
         """
         panel = self._build_panel(data)
         if len(panel.periods) < 2:
@@ -556,107 +526,71 @@ class MalmquistModel:
         return equality_matrix, np.array([1.0])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="Malmquist / Malmquist-Luenberger 生产率指数；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python malmquist_index.py --demo\n"
+            "  python malmquist_index.py --demo --index malmquist\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--index", choices=("malmquist", "ml"), default=None,
+                                 help="指数类型: malmquist 或 ml；缺省用 INDEX_TYPE")
+    argument_parser.add_argument("--frontier", choices=("adjacent", "global"),
+                                 default=None,
+                                 help="前沿口径: adjacent=相邻期, global=全局；"
+                                      "缺省用 FRONTIER_MODE")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"数值容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    index_type: str
-    frontier_mode: str
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = MalmquistModel(
-                index_type=prepared_run.index_type,
-                returns_to_scale=prepared_run.returns_to_scale,
-                frontier_mode=prepared_run.frontier_mode,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="Malmquist / Malmquist-Luenberger 生产率指数；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python malmquist_index.py --demo\n"
-                "  python malmquist_index.py --demo --index malmquist\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--index", choices=("malmquist", "ml"), default=None,
-                                     help="指数类型: malmquist 或 ml；缺省用 INDEX_TYPE")
-        argument_parser.add_argument("--frontier", choices=("adjacent", "global"),
-                                     default=None,
-                                     help="前沿口径: adjacent=相邻期, global=全局；"
-                                          "缺省用 FRONTIER_MODE")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"数值容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
-        index_type = arguments.index if arguments.index is not None else INDEX_TYPE
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
+        index_type = args.index if args.index is not None else INDEX_TYPE
         frontier_mode = (
-            arguments.frontier if arguments.frontier is not None else FRONTIER_MODE
+            args.frontier if args.frontier is not None else FRONTIER_MODE
         )
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = MalmquistModel(
             index_type=index_type,
-            frontier_mode=frontier_mode,
             returns_to_scale=returns_to_scale,
+            frontier_mode=frontier_mode,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

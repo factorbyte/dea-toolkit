@@ -2,8 +2,6 @@
 # -*- coding: utf-8 -*-
 """串行两阶段网络 DEA（Kao–Hwang 合作式乘数模型）。
 
-结构：阶段 1 用投入 X 生产中间产品 Z；阶段 2 用 Z 生产最终产出 Y。
-
 合作式（centralized）乘数模型：
     max  Σ_r u_r·Y_ro
     s.t. Σ_i v_i·X_io = 1
@@ -16,33 +14,7 @@ e2 = u·Y_o/(w·Z_o)，且 E = e1·e2。
 这是 Kao–Hwang 处理乘数非唯一性的常用方式。
 
 当前为 CRS 串行模型，不包含共享投入和阶段 2 的额外投入。
-
-结构：
-  - 顶部【用户配置区】：数据路径、中间产品与指标变量；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - TwoStageModel    整体与阶段效率求解；
-  - TwoStageResult   结果、报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python two_stage_dea.py                    # 使用文件顶部配置区
-  python two_stage_dea.py --demo             # 内置 4 城市 × 3 年示例
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0
-
-DMU_COLUMNS = ["城市代码", "年份"]
-INPUT_COLUMNS = ["资本投入", "劳动投入"]
-INTERMEDIATE_COLUMNS = ["工业增加值"]
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
-UNDESIRABLE_OUTPUT_COLUMNS = []          # 两阶段模型暂不处理当前期非期望产出
-
-RESULT_FILE = None                       # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -65,6 +37,19 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0
+
+DMU_COLUMNS = ["城市代码", "年份"]
+INPUT_COLUMNS = ["资本投入", "劳动投入"]
+INTERMEDIATE_COLUMNS = ["工业增加值"]
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]
+UNDESIRABLE_OUTPUT_COLUMNS = []          # 两阶段模型暂不处理当前期非期望产出
+
+RESULT_FILE = None                       # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -153,13 +138,9 @@ class TwoStageResult:
 
 
 class TwoStageModel:
-    """串行两阶段网络 DEA 求解器（Kao–Hwang 合作式，CRS）。
+    """串行两阶段网络 DEA 求解器（Kao–Hwang 合作式，CRS）。"""
 
-    参数:
-        efficiency_tolerance: 判定整体有效性的容差
-    """
-
-    def __init__(self, efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+    def __init__(self, efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         if efficiency_tolerance <= 0:
             raise ValueError("efficiency_tolerance 必须为正数")
         self.efficiency_tolerance = float(efficiency_tolerance)
@@ -169,15 +150,6 @@ class TwoStageModel:
 
         处理逻辑：先求合作式整体乘数模型 → 固定整体效率后最大化阶段 1 效率 →
         由 E=e1·e2 得到阶段 2 效率。
-
-        参数:
-            data: 含中间产品矩阵的 DEAData。
-
-        返回:
-            TwoStageResult。
-
-        副作用:
-            无；每个 DMU 求解 2 个线性规划。
         """
         if data.intermediate_matrix.shape[0] == 0:
             raise ValueError("两阶段网络 DEA 至少需要 1 个中间产品列")
@@ -268,81 +240,51 @@ class TwoStageModel:
         return overall, stage1, stage2
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="串行两阶段网络 DEA（Kao–Hwang 合作式，CRS）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python two_stage_dea.py --demo\n"
+            "  python two_stage_dea.py data.xlsx --intermediate-columns 工业增加值\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定整体有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = TwoStageModel(
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="串行两阶段网络 DEA（Kao–Hwang 合作式，CRS）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python two_stage_dea.py --demo\n"
-                "  python two_stage_dea.py data.xlsx --intermediate-columns 工业增加值\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定整体有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = TwoStageModel(
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

@@ -15,40 +15,7 @@
         max φ
         s.t. X_ref·λ ≤ x_o,  Y_ref·λ ≥ φ·y_o,  λ ≥ 0（VRS 加 Σλ = 1）
   - 非期望产出按“投入方向”并入投入块（越少越好）。
-
-结构：
-  - 顶部【用户配置区】：数据路径、比较距离与规模报酬；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - ContextDependentModel  分层与 A/P 求解；
-  - ContextDependentResult 结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python context_dependent_dea.py              # 使用文件顶部配置区
-  python context_dependent_dea.py --demo       # 内置 4 城市 × 3 年示例
-  python context_dependent_dea.py 数据.xlsx --distance 2 --returns-to-scale vrs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-COMPARISON_DISTANCE = 1      # A/P 比较的层间距 d（1=相邻层）
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变（Seiford-Zhu 原始设定），"vrs"=可变
-RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -71,6 +38,25 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+COMPARISON_DISTANCE = 1      # A/P 比较的层间距 d（1=相邻层）
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变（Seiford-Zhu 原始设定），"vrs"=可变
+RESULT_FILE = None           # 结果 CSV 输出路径；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -189,17 +175,11 @@ class OutputRadialContext:
 
 
 class ContextDependentModel:
-    """Context-dependent DEA 求解器（输出导向分层 + 吸引力/进步）。
-
-    参数:
-        comparison_distance: A/P 比较的层间距 d（≥1）
-        returns_to_scale: "crs" 或 "vrs"
-        efficiency_tolerance: 判定 φ = 1 的容差
-    """
+    """Context-dependent DEA 求解器（输出导向分层 + 吸引力/进步）。"""
 
     def __init__(self, comparison_distance: int = 1,
                  returns_to_scale: str = "crs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         if not isinstance(comparison_distance, int) or comparison_distance < 1:
             raise ValueError("comparison_distance 必须为不小于 1 的整数")
         returns_to_scale = returns_to_scale.lower()
@@ -216,15 +196,6 @@ class ContextDependentModel:
 
         处理逻辑：输出导向径向 DEA 逐层识别并剔除有效单元 → 为每个 DMU
         记录层级 → 分别相对 l+d 与 l-d 层求解 A/P。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData。
-
-        返回:
-            ContextDependentResult，包含层级、A/P、各层成员与提示。
-
-        副作用:
-            无；会为分层和每个 A/P 比较求解若干线性规划。
         """
         n_dmus = data.input_matrix.shape[1]
         if n_dmus < 2:
@@ -310,16 +281,6 @@ class ContextDependentModel:
 
         处理逻辑：以剩余 DMU 为参考集计算每个 DMU 的输出导向得分 →
         φ ≈ 1 的 DMU 组成当前层 → 从剩余集合剔除后重复。
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）。
-            desirable_outputs: (s, n) 期望产出。
-
-        返回:
-            从最优层到最差层的 DMU 列下标列表。
-
-        副作用:
-            无；每轮对剩余 DMU 求解线性规划。
         """
         remaining_indices = list(range(model_inputs.shape[1]))
         layer_indices: list[list[int]] = []
@@ -352,18 +313,6 @@ class ContextDependentModel:
 
             max φ
             s.t. X_ref·λ ≤ x_o,  Y_ref·λ ≥ φ·y_o,  λ ≥ 0（VRS 加 Σλ = 1）
-
-        参数:
-            context: 参考集上下文（输入块、期望产出、参考 DMU 下标）。
-            dmu_index: 被评价 DMU 的列下标。
-            require_success: True 时求解失败由 solve_linear_program 抛错；
-                False 时失败返回 None。
-
-        返回:
-            φ；require_success=False 且不可行时返回 None。
-
-        副作用:
-            无；仅调用线性规划求解器。
         """
         reference_inputs = context.model_inputs[:, context.reference_indices]
         reference_outputs = context.desirable_outputs[:, context.reference_indices]
@@ -408,101 +357,67 @@ class ContextDependentModel:
         return float(solution.x[phi_column])
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="Context-dependent DEA（Seiford & Zhu 2003）分层、吸引力与进步；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python context_dependent_dea.py\n"
+            "  python context_dependent_dea.py --demo --distance 2\n"
+            "  python context_dependent_dea.py data.xlsx --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--distance", type=int, default=None,
+                                 help="A/P 比较的层间距 d（默认 COMPARISON_DISTANCE）")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定 φ = 1 的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    comparison_distance: int
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 DEA 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = ContextDependentModel(
-                comparison_distance=prepared_run.comparison_distance,
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="Context-dependent DEA（Seiford & Zhu 2003）分层、吸引力与进步；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python context_dependent_dea.py\n"
-                "  python context_dependent_dea.py --demo --distance 2\n"
-                "  python context_dependent_dea.py data.xlsx --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--distance", type=int, default=None,
-                                     help="A/P 比较的层间距 d（默认 COMPARISON_DISTANCE）")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定 φ = 1 的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         comparison_distance = (
-            arguments.distance if arguments.distance is not None
+            args.distance if args.distance is not None
             else COMPARISON_DISTANCE
         )
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = ContextDependentModel(
             comparison_distance=comparison_distance,
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

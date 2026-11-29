@@ -12,40 +12,7 @@
          Γ = 1 - [Σ_i s⁻_i/R⁻_i + Σ_r s⁺_r/R⁺_r] / (有效指标数)
      RAM 要求 VRS（规模报酬可变），得分 ∈ [0, 1]。
   3. 非期望产出按“投入方向”并入投入块（越少越好）。
-
-结构：
-  - 顶部【用户配置区】：数据路径、模型选择与指标变量；
-  - dea_core.py      数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - SlackSumModel    Additive / RAM 求解；
-  - SlackSumResult   结果、控制台报表与 CSV 导出；
-  - CommandLineApplication 命令行应用入口。
-
-用法：
-  python additive_models.py                 # 使用文件顶部配置区
-  python additive_models.py --demo          # 内置 4 城市 × 3 年示例
-  python additive_models.py 数据.xlsx --model additive --returns-to-scale crs
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-MODEL = "ram"                # "additive"=加性模型（目标值），"ram"=范围调整测度（得分）
-RETURNS_TO_SCALE = "vrs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变；RAM 仅支持 vrs
-RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -68,6 +35,25 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+MODEL = "ram"                # "additive"=加性模型（目标值），"ram"=范围调整测度（得分）
+RETURNS_TO_SCALE = "vrs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变；RAM 仅支持 vrs
+RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -105,13 +91,7 @@ class SlackSumResult:
     notes: list[str] = field(default_factory=list)
 
     def to_records(self, column_names: ColumnNames) -> list[dict[str, object]]:
-        """把每个 DMU 展开成一条可直接写 CSV 的记录。
-
-        参数:
-            column_names: 三组指标列名，数量须与松弛矩阵一致
-        返回:
-            list[dict]，含主指标、次指标（RAM）、有效标记、排名与各指标松弛
-        """
+        """把每个 DMU 展开成一条可直接写 CSV 的记录。"""
         if (len(column_names.input_columns) != self.input_slacks.shape[1]
                 or len(column_names.desirable_output_columns)
                 != self.desirable_output_slacks.shape[1]
@@ -224,16 +204,10 @@ class SlackSumResult:
 
 
 class SlackSumModel:
-    """Additive / RAM 求解器。
-
-    参数:
-        model_name: "additive" 或 "ram"
-        returns_to_scale: "crs" 或 "vrs"；RAM 仅支持 "vrs"
-        efficiency_tolerance: 判定有效的容差
-    """
+    """Additive / RAM 求解器。"""
 
     def __init__(self, model_name: str = "ram", returns_to_scale: str = "vrs",
-                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE) -> None:
+                 efficiency_tolerance: float = EFFICIENCY_TOLERANCE):
         model_name = model_name.lower()
         returns_to_scale = returns_to_scale.lower()
         if model_name not in ("additive", "ram"):
@@ -253,15 +227,6 @@ class SlackSumModel:
 
         处理逻辑：把非期望产出并入投入块 → 构造 Additive 等权或 RAM 极差权重 →
         逐个 DMU 求解加权松弛和 LP → 汇总目标值/得分、排名与松弛。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData。
-
-        返回:
-            SlackSumResult，包含主指标、次指标（RAM）、有效标记、排名与松弛。
-
-        副作用:
-            无；共求解 n 个线性规划。
         """
         n_dmus = data.input_matrix.shape[1]
         n_inputs = data.input_matrix.shape[0]
@@ -333,14 +298,7 @@ class SlackSumModel:
 
     def _build_weights(self, model_inputs: np.ndarray, desirable_outputs: np.ndarray
                        ) -> tuple[np.ndarray, np.ndarray, int, list[str]]:
-        """构造指标权重、有效指标数与提示。
-
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-        返回:
-            (输入权重, 产出权重, 有效指标数, 提示列表)
-        """
+        """构造指标权重、有效指标数与提示。"""
         notes: list[str] = []
         if self.model_name == "additive":
             return (
@@ -362,17 +320,7 @@ class SlackSumModel:
 
     @staticmethod
     def _range_weights(matrix: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-        """按极差倒数构造 RAM 权重，极差为 0 的指标权重为 0。
-
-        参数:
-            matrix: (指标数, DMU 数) 的指标矩阵。
-
-        返回:
-            (权重, 有效掩码)；整组极差为 0 时权重全为 0，由调用方判断是否还有有效指标。
-
-        副作用:
-            无。
-        """
+        """按极差倒数构造 RAM 权重，极差为 0 的指标权重为 0。"""
         ranges = matrix.max(axis=1) - matrix.min(axis=1)
         active = ranges > 0
         weights = np.zeros(ranges.shape[0])
@@ -387,14 +335,6 @@ class SlackSumModel:
         变量：λ (n)、s⁻ (m)、s⁺ (s)；
             max Σ_i w⁻_i·s⁻_i + Σ_r w⁺_r·s⁺_r
             s.t. Xλ + s⁻ = x_o,  Yλ - s⁺ = y_o,  Σλ = 1（仅 VRS）
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            input_weights: 输入块权重（长度 m）
-            output_weights: 期望产出权重（长度 s）
-            dmu_index: 被评价 DMU 的列下标
-        返回:
-            (加权松弛和, 输入松弛, 期望产出松弛)
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -436,99 +376,65 @@ class SlackSumModel:
         return float(-solution.fun), input_slacks, output_slacks
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="加性模型（Additive）与范围调整测度（RAM）；"
+                    "不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python additive_models.py\n"
+            "  python additive_models.py --demo --model additive --returns-to-scale crs\n"
+            "  python additive_models.py data.xlsx --model ram --result-file 结果.csv\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--model", choices=("additive", "ram"), default=None,
+                                 help="模型: additive=加性（目标值）, ram=范围调整（得分）；"
+                                      "缺省用 MODEL")
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    model_name: str
-    returns_to_scale: str
-    efficiency_tolerance: float
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 DEA 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。"""
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = SlackSumModel(
-                model_name=prepared_run.model_name,
-                returns_to_scale=prepared_run.returns_to_scale,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file, prepared_run.column_names)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。"""
-        argument_parser = argparse.ArgumentParser(
-            description="加性模型（Additive）与范围调整测度（RAM）；"
-                        "不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python additive_models.py\n"
-                "  python additive_models.py --demo --model additive --returns-to-scale crs\n"
-                "  python additive_models.py data.xlsx --model ram --result-file 结果.csv\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--model", choices=("additive", "ram"), default=None,
-                                     help="模型: additive=加性（目标值）, ram=范围调整（得分）；"
-                                          "缺省用 MODEL")
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。"""
-        model_name = arguments.model if arguments.model is not None else MODEL
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
+        model_name = args.model if args.model is not None else MODEL
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        model = SlackSumModel(
             model_name=model_name,
             returns_to_scale=returns_to_scale,
             efficiency_tolerance=efficiency_tolerance,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file, prepared.column_names)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())

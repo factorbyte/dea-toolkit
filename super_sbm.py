@@ -9,47 +9,9 @@
      单元沿用标准 SBM 得分（两阶段法）；
   3. 非期望产出：按“投入方向”处理（并入投入块，越少越好），保证排序一致。
 
-结构：
-  - 顶部【用户配置区】：数据路径与投入/期望产出/非期望产出变量；
-  - dea_core.py              数据读取与校验、报表/CSV 辅助、线性规划求解；
-  - SBMModel                 标准 SBM 与超效率 SBM 求解；
-  - SBMResult                结果、控制台报表与 CSV 导出；
-  - CommandLineApplication   命令行应用入口（解析参数、调用模型、输出结果）。
-
 数据：CSV / Excel（.xlsx/.xlsm）均可；每个 DMU 一行；所有指标须为正数。
 面板数据中 DMU 是“城市-年份”观测，可用多列自动拼接名称。
-
-用法：
-  python super_sbm.py                       # 使用文件顶部配置区
-  python super_sbm.py --demo                # 内置 4 城市 × 3 年示例
-  python super_sbm.py 数据.xlsx --input-columns 资本 劳动 --desirable-output-columns GDP --undesirable-output-columns 废水
 """
-
-# ruff: noqa: E402  # 按需求把数据路径与变量配置区放在文件最前部，依赖 import 位于其后
-
-# =============================== 用户配置区 ===============================
-# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
-DATA_FILE = "sample_data.csv"
-EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
-
-# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
-# 若数据里已有一列唯一编号，写 DMU_COLUMNS = ["编号列名"] 即可
-DMU_COLUMNS = ["城市代码", "年份"]
-
-# 指标列名：按数据表的列名填写（三组变量分开设置）
-INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
-DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
-UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
-
-# 模型选项
-RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
-SCORE_MODE = "super"         # "super"=超效率（有效单元可 >1），"standard"=得分最大为 1
-# 加权 SBM：None 表示等权（即标准/超效率 SBM）；给出时按组归一化到和为 1。
-# INPUT_WEIGHTS 的顺序为 INPUT_COLUMNS + UNDESIRABLE_OUTPUT_COLUMNS，OUTPUT_WEIGHTS 对应 DESIRABLE_OUTPUT_COLUMNS。
-INPUT_WEIGHTS = None
-OUTPUT_WEIGHTS = None
-RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
-# ==========================================================================
 
 import argparse
 import os
@@ -73,6 +35,30 @@ from dea_core import (
     solve_linear_program,
     write_csv_records,
 )
+
+# =============================== 用户配置区 ===============================
+# 数据文件路径：支持 .csv / .xlsx / .xlsm；相对路径优先按当前工作目录，其次脚本所在目录解析
+DATA_FILE = "sample_data.csv"
+EXCEL_SHEET = 0                                # Excel 工作表名或序号（0 开始）；CSV 忽略
+
+# DMU 标识列：可多列，自动用 "-" 拼接为唯一名称；如 ["城市代码", "年份"] → "110000-2021"
+# 若数据里已有一列唯一编号，写 DMU_COLUMNS = ["编号列名"] 即可
+DMU_COLUMNS = ["城市代码", "年份"]
+
+# 指标列名：按数据表的列名填写（三组变量分开设置）
+INPUT_COLUMNS = ["资本投入", "劳动投入"]                 # 投入变量
+DESIRABLE_OUTPUT_COLUMNS = ["GDP", "财政收入"]          # 期望产出
+UNDESIRABLE_OUTPUT_COLUMNS = ["工业废水排放量"]          # 非期望产出（没有就写 []）
+
+# 模型选项
+RETURNS_TO_SCALE = "crs"     # "crs"=规模报酬不变，"vrs"=规模报酬可变
+SCORE_MODE = "super"         # "super"=超效率（有效单元可 >1），"standard"=得分最大为 1
+# 加权 SBM：None 表示等权（即标准/超效率 SBM）；给出时按组归一化到和为 1。
+# INPUT_WEIGHTS 的顺序为 INPUT_COLUMNS + UNDESIRABLE_OUTPUT_COLUMNS，OUTPUT_WEIGHTS 对应 DESIRABLE_OUTPUT_COLUMNS。
+INPUT_WEIGHTS = None
+OUTPUT_WEIGHTS = None
+RESULT_FILE = None           # 结果 CSV 输出路径，如 "dea_results.csv"；None 表示不导出
+
 
 DATA_COMMAND_LINE = DataCommandLine(
     settings=DataSettings(
@@ -107,14 +93,7 @@ class SBMResult:
     notes: list[str] = field(default_factory=list)
 
     def to_records(self, column_names: ColumnNames) -> list[dict[str, object]]:
-        """把每个 DMU 展开成一条可直接写 CSV 的记录。
-
-        参数:
-            column_names: 三组指标列名，数量须与松弛矩阵一致
-        返回:
-            list[dict]，键为 dmu/final_score/standard_sbm_score/super_efficiency_score/
-            efficient/rank 及 input_slack_*/desirable_output_slack_*/undesirable_output_slack_*
-        """
+        """把每个 DMU 展开成一条可直接写 CSV 的记录。"""
         n_inputs = self.input_slacks.shape[1]
         n_desirable_outputs = self.desirable_output_slacks.shape[1]
         n_undesirable_outputs = self.undesirable_output_slacks.shape[1]
@@ -153,28 +132,12 @@ class SBMResult:
         return records
 
     def write_csv(self, path: str, column_names: ColumnNames) -> None:
-        """写出 UTF-8-BOM 编码的结果 CSV。
-
-        参数:
-            path: 输出文件路径
-            column_names: 指标列名（用于生成松弛列）
-        副作用:
-            创建或覆盖 path 指向的文件
-        """
+        """写出 UTF-8-BOM 编码的结果 CSV。"""
         write_csv_records(path, self.to_records(column_names))
 
     def render_report(self, column_names: ColumnNames,
                       source_description: str | None = None) -> str:
-        """生成控制台报表文本。
-
-        参数:
-            column_names: 报表中展示的变量名（投入/期望产出/非期望产出）
-            source_description: 数据来源描述，可为 None
-        返回:
-            多行报表字符串
-        副作用:
-            无
-        """
+        """生成控制台报表文本。"""
         if self.score_mode == "super":
             model_title = "超效率加权 SBM" if self.weighted else "超效率 SBM（Tone 2002）"
             score_mode_description = "前沿取值可超过 1"
@@ -255,18 +218,11 @@ class SBMWeights:
 
 
 class SBMModel:
-    """标准 SBM（Tone 2001）与超效率 SBM（Tone 2002）求解器（非导向）。
-
-    参数:
-        returns_to_scale: "crs"（规模报酬不变）或 "vrs"（规模报酬可变）
-        score_mode: "super"（有效前沿取值可超过 1）或 "standard"（最大为 1）
-        efficiency_tolerance: 判定 DMU 是否有效的容差
-        weights: 加权 SBM 的投入块与期望产出权重；None 表示等权
-    """
+    """标准 SBM（Tone 2001）与超效率 SBM（Tone 2002）求解器（非导向）。"""
 
     def __init__(self, returns_to_scale: str = "crs", score_mode: str = "super",
                  efficiency_tolerance: float = EFFICIENCY_TOLERANCE,
-                 weights: SBMWeights | None = None) -> None:
+                 weights: SBMWeights | None = None):
         returns_to_scale = returns_to_scale.lower()
         score_mode = score_mode.lower()
         if returns_to_scale not in ("crs", "vrs"):
@@ -290,15 +246,7 @@ class SBMModel:
         )
 
     def solve(self, data: DEAData) -> SBMResult:
-        """执行两阶段求解：标准 SBM → 对有效 DMU 追加超效率 SBM。
-
-        参数:
-            data: 已完成 IO 校验的 DEAData
-        返回:
-            SBMResult（得分、排名、松弛与提示）
-        副作用:
-            无；共求解 n 个标准 SBM 线性规划，并对每个有效 DMU 追加一个超效率规划
-        """
+        """执行两阶段求解：标准 SBM → 对有效 DMU 追加超效率 SBM。"""
         n_dmus = data.input_matrix.shape[1]
         if self.score_mode == "super" and n_dmus < 2:
             raise ValueError("超效率模式至少需要 2 个 DMU")
@@ -375,14 +323,7 @@ class SBMModel:
 
     def _resolve_weights(self, n_model_inputs: int,
                          n_desirable_outputs: int) -> tuple[np.ndarray, np.ndarray, bool]:
-        """解析并归一化投入块权重与期望产出权重。
-
-        参数:
-            n_model_inputs: 投入块指标数（含非期望产出）
-            n_desirable_outputs: 期望产出指标数
-        返回:
-            (归一化投入权重, 归一化产出权重, 是否用户自定义)
-        """
+        """解析并归一化投入块权重与期望产出权重。"""
         input_weights = self._normalize_weights(
             self.input_weights, n_model_inputs, "投入块权重"
         )
@@ -396,15 +337,7 @@ class SBMModel:
     @staticmethod
     def _normalize_weights(weights: np.ndarray | None, count: int,
                            label: str) -> np.ndarray:
-        """校验一组权重并归一化到和为 1；None 表示等权。
-
-        参数:
-            weights: 用户给出的权重或 None
-            count: 该组指标数量
-            label: 错误信息中的权重名称
-        返回:
-            长度为 count、和为 1 的正权重数组
-        """
+        """校验一组权重并归一化到和为 1；None 表示等权。"""
         if weights is None:
             return np.full(count, 1.0 / count)
         if weights.size != count:
@@ -425,14 +358,6 @@ class SBMModel:
                  t + Σ_r w⁺_r·S⁺_r / y_ro = 1
                  ΣΛ - t = 0                         （仅 VRS）
                  Λ, S⁻, S⁺, t ≥ 0
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            dmu_index: 被评价 DMU 的列下标
-            input_weights: 输入块归一化权重（和为 1）
-            output_weights: 期望产出归一化权重（和为 1）
-        返回:
-            (standard_score, input_slacks, desirable_output_slacks)，松弛已还原为原单位
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -508,14 +433,6 @@ class SBMModel:
                  Σ_r w⁺_r·Ȳ_r / y_ro = 1
                  ΣΛ - t = 0                           （仅 VRS）
                  X̄, Ȳ, Λ, t ≥ 0
-        参数:
-            model_inputs: (m, n) 输入块（含非期望产出）
-            desirable_outputs: (s, n) 期望产出
-            dmu_index: 被评价 DMU 的列下标
-            input_weights: 输入块归一化权重（和为 1）
-            output_weights: 期望产出归一化权重（和为 1）
-        返回:
-            超效率得分 δ（由自身水平约束可得 δ ≥ 1）
         """
         n_model_inputs, n_dmus = model_inputs.shape
         n_desirable_outputs = desirable_outputs.shape[0]
@@ -588,140 +505,86 @@ class SBMModel:
         return float(solution.fun)
 
 
-@dataclass
-class PreparedRun:
-    """一次运行所需的输入数据、列名定义与模型/输出设置。"""
+def build_parser() -> argparse.ArgumentParser:
+    argument_parser = argparse.ArgumentParser(
+        description="超效率 SBM（Tone 2002）与标准 SBM（Tone 2001）计算；不带参数时使用脚本配置区",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(
+            "示例:\n"
+            "  python super_sbm.py\n"
+            "  python super_sbm.py data.xlsx --sheet Sheet1 --input-columns x1 x2 "
+            "--desirable-output-columns y1 y2 --undesirable-output-columns b1 "
+            "--result-file 结果.csv\n"
+            "  python super_sbm.py --demo --returns-to-scale vrs\n"
+        ),
+    )
+    DATA_COMMAND_LINE.add_arguments(argument_parser)
+    argument_parser.add_argument("--returns-to-scale", "--rts",
+                                 choices=("crs", "vrs"), default=None,
+                                 help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
+    argument_parser.add_argument("--score-mode", "--mode",
+                                 choices=("super", "standard"), default=None,
+                                 help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
+    argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
+                                 help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
+    argument_parser.add_argument("--input-weights", nargs="+", type=float, metavar="权重",
+                                 default=None,
+                                 help="投入块权重（顺序：投入列 + 非期望产出列）；None 表示等权")
+    argument_parser.add_argument("--output-weights", nargs="+", type=float, metavar="权重",
+                                 default=None,
+                                 help="期望产出权重；None 表示等权")
+    return argument_parser
 
-    data: DEAData
-    column_names: ColumnNames
-    returns_to_scale: str
-    score_mode: str
-    efficiency_tolerance: float
-    input_weights: tuple[float, ...] | None
-    output_weights: tuple[float, ...] | None
-    result_file: str | None
-    source_description: str
 
-
-class CommandLineApplication:
-    """命令行应用入口：解析参数（缺省回落到文件顶部配置区），执行 DEA 并输出结果。"""
-
-    @classmethod
-    def run(cls, argv: Sequence[str] | None = None) -> int:
-        """执行一次完整流程。
-
-        参数:
-            argv: 命令行参数列表；None 表示读取 sys.argv
-        返回:
-            退出码（0 成功；1 数据/求解/写出失败）
-        副作用:
-            stdout 打印报表；stderr 打印错误；按需写出结果 CSV
-        """
-        argument_parser = cls._create_argument_parser()
-        arguments = argument_parser.parse_args(argv)
-        try:
-            prepared_run = cls._prepare_run(arguments)
-            model = SBMModel(
-                returns_to_scale=prepared_run.returns_to_scale,
-                score_mode=prepared_run.score_mode,
-                efficiency_tolerance=prepared_run.efficiency_tolerance,
-                weights=SBMWeights(
-                    input_weights=prepared_run.input_weights,
-                    output_weights=prepared_run.output_weights,
-                ),
-            )
-            result = model.solve(prepared_run.data)
-        except (ValueError, RuntimeError) as exc:
-            print(f"错误: {exc}", file=sys.stderr)
-            return 1
-
-        print(result.render_report(
-            prepared_run.column_names,
-            source_description=prepared_run.source_description,
-        ))
-        if prepared_run.result_file:
-            try:
-                result.write_csv(prepared_run.result_file, prepared_run.column_names)
-            except OSError as exc:
-                print(f"错误: 无法写入 {prepared_run.result_file}: {exc}", file=sys.stderr)
-                return 1
-            print(f"\n结果已写入: {prepared_run.result_file}")
-        return 0
-
-    @classmethod
-    def _create_argument_parser(cls) -> argparse.ArgumentParser:
-        """构造命令行参数解析器。
-
-        返回:
-            argparse 解析器；所有缺省值由 _prepare_run 回落到顶部配置区
-        """
-        argument_parser = argparse.ArgumentParser(
-            description="超效率 SBM（Tone 2002）与标准 SBM（Tone 2001）计算；不带参数时使用文件顶部配置区",
-            formatter_class=argparse.RawDescriptionHelpFormatter,
-            epilog=(
-                "示例:\n"
-                "  python super_sbm.py\n"
-                "  python super_sbm.py data.xlsx --sheet Sheet1 --input-columns x1 x2 "
-                "--desirable-output-columns y1 y2 --undesirable-output-columns b1 "
-                "--result-file 结果.csv\n"
-                "  python super_sbm.py --demo --returns-to-scale vrs\n"
-            ),
-        )
-        DATA_COMMAND_LINE.add_arguments(argument_parser)
-        argument_parser.add_argument("--returns-to-scale", "--rts",
-                                     choices=("crs", "vrs"), default=None,
-                                     help="规模报酬: crs=不变, vrs=可变；缺省用 RETURNS_TO_SCALE")
-        argument_parser.add_argument("--score-mode", "--mode",
-                                     choices=("super", "standard"), default=None,
-                                     help="评分口径: super=可超过1, standard=最大为1；缺省用 SCORE_MODE")
-        argument_parser.add_argument("--tolerance", "--tol", type=float, default=None,
-                                     help=f"判定有效性的容差（默认 {EFFICIENCY_TOLERANCE}）")
-        argument_parser.add_argument("--input-weights", nargs="+", type=float, metavar="权重",
-                                     default=None,
-                                     help="投入块权重（顺序：投入列 + 非期望产出列）；None 表示等权")
-        argument_parser.add_argument("--output-weights", nargs="+", type=float, metavar="权重",
-                                     default=None,
-                                     help="期望产出权重；None 表示等权")
-        return argument_parser
-
-    @classmethod
-    def _prepare_run(cls, arguments: argparse.Namespace) -> PreparedRun:
-        """把命令行参数与顶部配置区合并为 PreparedRun。
-
-        参数:
-            arguments: argparse 解析结果
-        返回:
-            本次运行的全部输入与输出设置
-        """
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        prepared = DATA_COMMAND_LINE.prepare(args)
         returns_to_scale = (
-            arguments.returns_to_scale if arguments.returns_to_scale is not None
+            args.returns_to_scale if args.returns_to_scale is not None
             else RETURNS_TO_SCALE
         )
         score_mode = (
-            arguments.score_mode if arguments.score_mode is not None else SCORE_MODE
+            args.score_mode if args.score_mode is not None else SCORE_MODE
         )
         efficiency_tolerance = (
-            arguments.tolerance if arguments.tolerance is not None else EFFICIENCY_TOLERANCE
+            args.tolerance if args.tolerance is not None else EFFICIENCY_TOLERANCE
         )
         input_weights = (
-            arguments.input_weights if arguments.input_weights is not None else INPUT_WEIGHTS
+            args.input_weights if args.input_weights is not None else INPUT_WEIGHTS
         )
         output_weights = (
-            arguments.output_weights if arguments.output_weights is not None else OUTPUT_WEIGHTS
+            args.output_weights if args.output_weights is not None else OUTPUT_WEIGHTS
         )
-        prepared_data = DATA_COMMAND_LINE.prepare(arguments)
-        return PreparedRun(
-            data=prepared_data.data,
-            column_names=prepared_data.column_names,
+        input_weights = tuple(input_weights) if input_weights is not None else None
+        output_weights = tuple(output_weights) if output_weights is not None else None
+        model = SBMModel(
             returns_to_scale=returns_to_scale,
             score_mode=score_mode,
             efficiency_tolerance=efficiency_tolerance,
-            input_weights=tuple(input_weights) if input_weights is not None else None,
-            output_weights=tuple(output_weights) if output_weights is not None else None,
-            result_file=prepared_data.result_file,
-            source_description=prepared_data.source_description,
+            weights=SBMWeights(
+                input_weights=input_weights,
+                output_weights=output_weights,
+            ),
         )
+        result = model.solve(prepared.data)
+    except (ValueError, RuntimeError) as exc:
+        print(f"错误: {exc}", file=sys.stderr)
+        return 1
+
+    print(result.render_report(
+        prepared.column_names,
+        source_description=prepared.source_description,
+    ))
+    if prepared.result_file:
+        try:
+            result.write_csv(prepared.result_file, prepared.column_names)
+        except OSError as exc:
+            print(f"错误: 无法写入 {prepared.result_file}: {exc}", file=sys.stderr)
+            return 1
+        print(f"\n结果已写入: {prepared.result_file}")
+    return 0
 
 
 if __name__ == "__main__":
-    raise SystemExit(CommandLineApplication.run())
+    sys.exit(main())
